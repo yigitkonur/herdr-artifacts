@@ -1,0 +1,174 @@
+{
+  "version": "1",
+  "id": "demo-02-security-audit",
+  "lang": "tr",
+  "status": "TAMAMLANDI",
+  "title": "ToolTalk WP-01 Güvenlik Açıkları Kapatıldı",
+  "bluf": "Ödeme iadesi çift-istek açığı, HTTP metod atlaması (405) ve sınırsız istek gövdesi bellek riski kapatıldı; 42/42 test geçti. PR #118 incelemeye ve merge'e hazır.",
+  "project": "tool-talk",
+  "archetype": "audit",
+  "created_at": "2026-12-04T00:51:00Z",
+  "cwd": "/Users/mac/dev/herdr-artifacts",
+  "git": {
+    "branch": "fix/wp-01",
+    "commit": "d77fd43",
+    "main_merged": false,
+    "pushed": true,
+    "pr_url": "https://github.com/yigitkonur/tool-talk/pull/118",
+    "clean": true,
+    "deploy_url": null
+  },
+  "cards": [
+    {
+      "id": "ozet",
+      "label": "Özet & Güvenlik",
+      "blocks": [
+        {
+          "type": "bluf_summary",
+          "headline": "Kritik 3 güvenlik bulgusunun tamamı kodlandı ve otomatik testlerle kapatıldı; henüz main'e merge edilmedi.",
+          "bullets": [
+            "Session uç noktaları artık yanlış HTTP metodunda işlem yapmak yerine kesin 405 Method Not Allowed dönüyor.",
+            "İade ve bakiye yükleme isteklerinde Idempotency-Key zorunlu hale getirildi — çift ödeme/iade riski kapandı.",
+            "64 KB üzeri istek gövdeleri belleğe alınmadan akış sırasında kesiliyor (DoS koruması)."
+          ]
+        },
+        {
+          "type": "security_scorecard",
+          "closed": 3,
+          "open": 0,
+          "secrets_leaked": 0,
+          "risk_level": "DÜŞÜK",
+          "note": "Tüm bulgular birim ve entegrasyon testleriyle kapandı; merge + staging deploy bekleniyor."
+        }
+      ]
+    },
+    {
+      "id": "bulgular",
+      "label": "Bulgular (3)",
+      "blocks": [
+        {
+          "type": "audit_findings",
+          "title": "Kapatılan Güvenlik Bulguları",
+          "findings": [
+            {
+              "id": "F-19",
+              "severity": "KRİTİK",
+              "status": "KAPANDI",
+              "title": "Session rotalarında eksik HTTP metod kilidi",
+              "fix": "Tüm dashboard session rotalarına dashHeadOrJson ve 405 Allow/nosniff kalkanı eklendi."
+            },
+            {
+              "id": "NEW-07",
+              "severity": "YÜKSEK",
+              "status": "KAPANDI",
+              "title": "İade tutarı ve Idempotency-Key doğrulaması eksikti",
+              "fix": "Negatif, sıfır, alt-sent ve bozuk Idempotency-Key başlıkları 400 ile reddediliyor."
+            },
+            {
+              "id": "NEW-09",
+              "severity": "YÜKSEK",
+              "status": "KAPANDI",
+              "title": "Sınırsız gövde okuması Worker bellek taşmasına açıktı",
+              "fix": "Streaming bounded body reader (64 KB) ve sıkı Content-Type kontrolü eklendi."
+            }
+          ]
+        },
+        {
+          "type": "api_probe",
+          "title": "Canlı Uç Nokta Probları",
+          "probes": [
+            { "method": "DELETE", "path": "/v1/billing/refunds", "status": 405, "expected": "405 Allow: GET, HEAD, POST", "pass": true },
+            { "method": "POST", "path": "/v1/billing/refunds", "status": 400, "expected": "400 IDEMPOTENCY_KEY_REQUIRED", "pass": true, "snippet": "{\"error\":\"IDEMPOTENCY_KEY_REQUIRED\"}" },
+            { "method": "POST", "path": "/v1/billing/topups (96KB)", "status": 413, "expected": "413 PAYLOAD_TOO_LARGE", "pass": true }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kanit",
+      "label": "Kanıt & Eksik",
+      "blocks": [
+        {
+          "type": "proof_matrix",
+          "rows": [
+            { "claim": "Tüm 42 güvenlik + regresyon testi geçti", "evidence": "pnpm test packages/cloudflare → 42 passed, 0 failed (2.8s)", "result": "PASS" },
+            { "claim": "TypeScript derlemesi hatasız", "evidence": "pnpm tsc --noEmit → exit 0", "result": "PASS" },
+            { "claim": "Mevcut dashboard istemcisi kırılmıyor", "evidence": "dashboard/lib/api/billing.ts çağrıları tek tek denetlendi", "result": "PASS" }
+          ]
+        },
+        {
+          "type": "unverified_gaps",
+          "items": [
+            "PR #118 henüz main branch'ine merge edilmedi ve Cloudflare staging ortamına deploy edilmedi.",
+            "Kart kurulum çağrısı (createCardSetup) eski istemci uyumluluğu için Idempotency-Key opsiyonel bırakıldı."
+          ]
+        },
+        {
+          "type": "check_suite",
+          "checks": [
+            { "name": "Vitest Güvenlik Paketi", "command": "pnpm --filter cloudflare test", "result": "PASS", "duration": "2.8s", "output": "Test Files  6 passed (6)\nTests       42 passed (42)" },
+            { "name": "TypeScript Typecheck", "command": "pnpm tsc --noEmit", "result": "PASS", "duration": "1.9s", "output": "0 errors" }
+          ]
+        },
+        {
+          "type": "file_changes",
+          "files": [
+            { "path": "packages/cloudflare/src/dashboard-admission.ts", "added": 74, "removed": 9, "why": "405 metod kilidi ve güvenlik başlıkları" },
+            { "path": "packages/cloudflare/src/dashboard-money-ops-routes.ts", "added": 88, "removed": 24, "why": "Sıkı iade tutarı + Idempotency-Key doğrulaması" },
+            { "path": "packages/cloudflare/src/bounded-request-body.ts", "added": 52, "removed": 0, "why": "64 KB streaming gövde okuyucu" }
+          ]
+        },
+        {
+          "type": "key_diff",
+          "title": "Kritik Değişiklik — Idempotency Kilidi",
+          "file": "packages/cloudflare/src/dashboard-money-ops-routes.ts",
+          "diff": "@@ -44,6 +44,12 @@\n+  const idemKey = c.req.header('Idempotency-Key');\n+  if (!idemKey) {\n+    return jsonError(c, 400, 'IDEMPOTENCY_KEY_REQUIRED');\n+  }\n+  if (!/^[\\x21-\\x7e]{1,128}$/.test(idemKey)) {\n+    return jsonError(c, 400, 'VALIDATION_ERROR');\n+  }"
+        }
+      ]
+    },
+    {
+      "id": "sonraki",
+      "label": "Sonraki Adımlar",
+      "blocks": [
+        {
+          "type": "next_actions_picker",
+          "title": "Buradan Sonra Ne Yapalım?",
+          "items": [
+            {
+              "id": "sec-1",
+              "title": "PR #118'i main'e birleştir ve gönder",
+              "detail": "fix/wp-01 branch'i main'e rebase/merge edilir, tüm testler son kez koşulur ve origin/main'e push'lanır (~1 dk).",
+              "prompt": "PR #118 (fix/wp-01) değişikliklerini main'e temizce birleştir, testleri doğrula ve origin/main'e push'la.",
+              "recommended": true
+            },
+            {
+              "id": "sec-2",
+              "title": "Staging ortamına deploy edip canlı güvenlik testi yap",
+              "detail": "Cloudflare staging worker güncellenir ve 405 / 400 / 413 uç noktaları gerçek staging URL üstünden doğrulanır.",
+              "prompt": "Değişiklikleri Cloudflare staging ortamına deploy et ve 405, 400 Idempotency-Key, 413 payload testlerini canlı çalıştır.",
+              "recommended": true
+            },
+            {
+              "id": "sec-3",
+              "title": "Kart kurulum ekranına da çift-istek koruması ekle",
+              "detail": "dashboard/lib/api/billing.ts içindeki createCardSetup çağrısına otomatik UUID Idempotency-Key eklenir; risk düşük.",
+              "prompt": "dashboard/lib/api/billing.ts içindeki createCardSetup fonksiyonuna Idempotency-Key header'ı ekle ve sunucuda zorunlu yap."
+            },
+            {
+              "id": "sec-4",
+              "title": "WP-02 (Rate Limit & Audit Log) işine geç",
+              "detail": "Bir sonraki güvenlik paketi olan WP-02 aynı worktree tabanından başlatılır.",
+              "prompt": "WP-01 tamamlandıktan sonra güvenlik backlog'undaki WP-02 işine geç."
+            },
+            {
+              "id": "sec-5",
+              "title": "Codex ile bağımsız soğuk güvenlik incelemesi başlat",
+              "detail": "Farklı bir model ailesiyle PR #118 diff'ini soğuk gözle tarayıp kaçırılmış kenar durum var mı kontrol eder.",
+              "prompt": "PR #118 üzerinde bağımsız güvenlik incelemesi çalıştır ve olası kenar durumları raporla."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

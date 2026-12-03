@@ -1,0 +1,6 @@
+{
+  "name": "artifact-history",
+  "title": "Artifacts",
+  "description": "Sepia editorial history & archive drawer for browsing, searching, reopening, and sharing past Herdr Artifacts across all projects.",
+  "entry": "main.js"
+}

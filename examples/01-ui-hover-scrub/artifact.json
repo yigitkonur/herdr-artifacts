@@ -1,0 +1,180 @@
+{
+  "version": "1",
+  "id": "demo-01-ui-hover-scrub",
+  "lang": "tr",
+  "status": "TAMAMLANDI",
+  "title": "SF Event Factory sitesi Astro 5 ile yenilendi",
+  "bluf": "Site Next.js'ten Astro 5'e taşındı, 4 iletişim formu canlı doğrulandı ve yeni tasarım main'e gönderildi.",
+  "project": "website-event-factory",
+  "archetype": "ui",
+  "created_at": "2026-12-04T01:02:00Z",
+  "cwd": "/Users/mac/dev/herdr-artifacts",
+  "git": {
+    "branch": "main",
+    "commit": "a84f2c1",
+    "main_merged": true,
+    "pushed": true,
+    "pr_url": null,
+    "clean": true,
+    "deploy_url": "https://sfeventfactory.com"
+  },
+  "cards": [
+    {
+      "id": "ozet",
+      "label": "Özet",
+      "blocks": [
+        {
+          "type": "bluf_summary",
+          "bullets": [
+            "Altyapı sadeleşti: Next.js ve TinaCMS kaldırıldı, içerikler düz Markdown koleksiyonlarına geçti.",
+            "Formlar güvende: 4 iletişim formuna sunucu doğrulaması ve spam koruması eklendi.",
+            "Görseller temizlendi: 58 görsel yerelleştirildi, kırık stok bağlantıları kaldırıldı."
+          ]
+        },
+        {
+          "type": "kpi_strip",
+          "items": [
+            { "label": "Ekran Kanıtı", "value": "24", "hint": "Preload + Hover Scrub", "tone": "accent" },
+            { "label": "Canlı Form", "value": "4 / 4", "hint": "Rate-limit & Zod aktif", "tone": "ok" },
+            { "label": "Kırık Görsel", "value": "0", "hint": "58 varlık doğrulandı", "tone": "ok" },
+            { "label": "Sayfa Boyutu", "value": "-61%", "hint": "Next.js'e kıyasla JS", "tone": "ok" }
+          ]
+        },
+        {
+          "type": "deploy_status",
+          "env": "Vercel Preview",
+          "version": "astro-5.4 · a84f2c1",
+          "url": "https://sfeventfactory.com",
+          "healthy": true,
+          "rollback": "vercel rollback"
+        }
+      ]
+    },
+    {
+      "id": "gorsel",
+      "label": "Görsel Kanıt (24)",
+      "blocks": [
+        {
+          "type": "before_after",
+          "title": "Hero tasarımı: önce ve sonra",
+          "before": { "path": "media/before-hero.png", "caption": "Eski koyu hero kompozisyonu" },
+          "after": { "path": "media/after-hero.png", "caption": "Yeni odaklı F06 hero kompozisyonu" },
+          "notes": [
+            "Kadraj rahatladı: Koyu sıkışık bant yerine açık ve dengeli sahneye geçildi.",
+            "Detay dengesi: Sol terzi tezgâhı ile sağ elbise askısı gözü doğrudan ana figüre odaklıyor."
+          ]
+        },
+        {
+          "type": "screenshot_scrub",
+          "title": "Görsel tur",
+          "frames": [
+            { "path": "media/01-desktop-hero.png", "caption": "Ana sayfa — Masaüstü 1440px hero açılışı", "tag": "Masaüstü" },
+            { "path": "media/02-mobile-hero.png", "caption": "Ana sayfa — Mobil 390px ilk görünüm", "tag": "Mobil" },
+            { "path": "media/03-services.png", "caption": "Hizmetler sayfası — ızgara ve CTA blokları", "tag": "Masaüstü" },
+            { "path": "media/04-pricing.png", "caption": "Fiyatlandırma — paket kartları ve karşılaştırma", "tag": "Masaüstü" },
+            { "path": "media/05-case-studies.png", "caption": "Vaka çalışmaları listesi — filtre ve kartlar", "tag": "Masaüstü" },
+            { "path": "media/06-case-detail.png", "caption": "Vaka detayı — tipografi ve görsel akış", "tag": "Detay" },
+            { "path": "media/07-blog-detail.png", "caption": "Blog yazısı — okuma genişliği ve TOC", "tag": "Detay" },
+            { "path": "media/08-dropdown.png", "caption": "Üst menü — Hizmetler açılır menü durumu", "tag": "Etkileşim" },
+            { "path": "media/09-process-stage.png", "caption": "Süreç bölümü — 2. aşama aktif görünümü", "tag": "Etkileşim" },
+            { "path": "media/10-mobile-drawer.png", "caption": "Mobil — açılır navigasyon çekmecesi", "tag": "Mobil" },
+            { "path": "media/11-lead-form.png", "caption": "Ücretsiz etkinlik planı — lead formu", "tag": "Form" },
+            { "path": "media/12-footer.png", "caption": "Sayfa altı — footer ve yasal linkler", "tag": "Masaüstü" },
+            { "path": "media/13-hero-F01.png", "caption": "Hero varyant F01 — düşük kontrast inceleme", "tag": "Varyant" },
+            { "path": "media/14-hero-F02.png", "caption": "Hero varyant F02 — simetrik odak", "tag": "Varyant" },
+            { "path": "media/15-hero-F03.png", "caption": "Hero varyant F03 — derin perspektif", "tag": "Varyant" },
+            { "path": "media/16-hero-F04.png", "caption": "Hero varyant F04 — yumuşak sis geçişi", "tag": "Varyant" },
+            { "path": "media/17-hero-F05.png", "caption": "Hero varyant F05 — sıcak vurgu ışığı", "tag": "Varyant" },
+            { "path": "media/18-hero-F06.png", "caption": "Hero varyant F06 — seçilen final yerleşim", "tag": "Seçilen" },
+            { "path": "media/19-hero-F07.png", "caption": "Hero varyant F07 — yakın kadraj testi", "tag": "Varyant" },
+            { "path": "media/20-hero-F08.png", "caption": "Hero varyant F08 — geniş sahne yerleşimi", "tag": "Varyant" },
+            { "path": "media/21-hero-F09.png", "caption": "Hero varyant F09 — dikey denge kontrolü", "tag": "Varyant" },
+            { "path": "media/22-hero-F10.png", "caption": "Hero varyant F10 — minimal koyu arka plan", "tag": "Varyant" },
+            { "path": "media/23-hero-F11.png", "caption": "Hero varyant F11 — kenar boşluğu doğrulama", "tag": "Varyant" },
+            { "path": "media/24-hero-F12.png", "caption": "Hero varyant F12 — son kontrol karesi", "tag": "Varyant" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kanit",
+      "label": "Kanıt & Eksik",
+      "blocks": [
+        {
+          "type": "proof_matrix",
+          "rows": [
+            { "claim": "Astro static build sıfır uyarıyla derleniyor", "evidence": "pnpm build → exit 0, 38 sayfa 4.1 sn", "result": "PASS" },
+            { "claim": "4 lead formu hatalı girişi reddediyor, geçerli isteği kabul ediyor", "evidence": "curl POST /api/leads/{contact,newsletter,speaker,plan} → 400/200", "result": "PASS" },
+            { "claim": "Tüm 58 görsel yerel diskten 200 dönüyor", "evidence": "Playwright taraması: 0 kırık görsel, 0 console error", "result": "PASS" },
+            { "claim": "SEO sitemap.xml, robots.txt ve JSON-LD geçerli", "evidence": "dist/sitemap-index.xml doğrulandı", "result": "PASS" }
+          ]
+        },
+        {
+          "type": "unverified_gaps",
+          "items": [
+            "HubSpot CRM: Canlı API anahtarı olmadığı için gerçek form kaydı yerine mock yanıtla doğrulandı.",
+            "Domain DNS: Özel alan adı henüz yeni yayına yönlendirilmedi, sadece preview adresi test edildi."
+          ]
+        },
+        {
+          "type": "file_changes",
+          "files": [
+            { "path": "src/pages/api/leads/[type].ts", "added": 142, "removed": 0, "why": "Sunucu tarafı Zod doğrulama ve rate-limit uç noktası" },
+            { "path": "src/layouts/BaseLayout.astro", "added": 96, "removed": 48, "why": "SF Marquee tipografi, SEO JSON-LD ve koyu/açık tokenlar" },
+            { "path": "src/content/config.ts", "added": 64, "removed": 0, "why": "TinaCMS yerine yerel Markdown koleksiyon şemaları" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sonraki",
+      "label": "Sonraki Adımlar",
+      "blocks": [
+        {
+          "type": "next_actions_picker",
+          "title": "Buradan Sonra Ne Yapalım?",
+          "items": [
+            {
+              "id": "ui-1",
+              "title": "Canlı HubSpot CRM anahtarını bağlayıp gerçek form testi yap",
+              "detail": "Vercel ortam değişkenine gerçek CRM anahtarı girilir ve 1 test kaydı gönderilip panelde göründüğü doğrulanır (~3 dk).",
+              "prompt": "HubSpot canlı webhook anahtarını yapılandır, 1 gerçek test lead'i gönderip yanıtı doğrula.",
+              "recommended": true
+            },
+            {
+              "id": "ui-2",
+              "title": "Üretim domain'ini yeni Astro yayınına geçir",
+              "detail": "Vercel production alias yeni deploy'a yönlendirilir, eski Next.js URL'lerinden 301 yönlendirmeler kontrol edilir.",
+              "prompt": "Production domain yönlendirmesini kontrol et ve eski Next.js rotalarının 301 verdiğini doğrula.",
+              "recommended": true
+            },
+            {
+              "id": "ui-3",
+              "title": "Lighthouse hız ve Core Web Vitals raporu çıkar",
+              "detail": "LCP, CLS ve mobil performans skorları ölçülür; 95 altı kalan görsel varsa WebP/AVIF sıkıştırması yapılır.",
+              "prompt": "Ana sayfa ve hizmetler sayfası için Lighthouse mobil + masaüstü ölçümü yap, 95 altı puan varsa düzelt."
+            },
+            {
+              "id": "ui-4",
+              "title": "Eski /admin yoluna gelen istekleri güvenli 404/yönlendirme yap",
+              "detail": "TinaCMS kaldırıldığı için eski /admin yer imlerine gelen bot veya kullanıcılar temiz hata sayfası görür.",
+              "prompt": "/admin ve /admin/* rotalarının temiz 404 döndüğünü doğrulayan kuralı ekle."
+            },
+            {
+              "id": "ui-5",
+              "title": "Fiyatlandırma sayfasına yıllık/aylık geçiş ekle",
+              "detail": "Müşteriler tek tıkla yıllık indirimli paketleri kıyaslayabilir; dönüşüm oranını artırır.",
+              "prompt": "Fiyatlandırma sayfasına aylık/yıllık toggle bileşeni ekle ve ekran görüntüsüyle doğrula."
+            },
+            {
+              "id": "ui-6",
+              "title": "Eski Next.js kalıntı paketlerini package.json'dan temizle",
+              "detail": "Kullanılmayan bağımlılıkları silerek kurulum ve CI build süresini ~25 saniye kısaltır.",
+              "prompt": "Kullanılmayan Next.js ve TinaCMS bağımlılıklarını kaldır, build'in temiz geçtiğini doğrula."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

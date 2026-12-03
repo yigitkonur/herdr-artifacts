@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://herdr-artifacts.local/schema/v1.json",
+  "title": "Herdr Artifact v1",
+  "type": "object",
+  "required": ["version", "status", "title", "bluf"],
+  "properties": {
+    "version": { "type": "string", "enum": ["1"] },
+    "id": { "type": "string" },
+    "lang": { "type": "string", "enum": ["tr", "en"], "default": "tr" },
+    "status": {
+      "type": "string",
+      "enum": ["TAMAMLANDI", "KARAR HAZIR", "DIŞ ENGEL"],
+      "description": "TAMAMLANDI is the standard finish gate. KARAR HAZIR is only for plan/research/audit deliverables whose output is a decision. DIŞ ENGEL is strictly for external/hardware boundaries after exhausting everything possible."
+    },
+    "title": { "type": "string", "minLength": 4, "maxLength": 96 },
+    "bluf": { "type": "string", "minLength": 10, "maxLength": 280 },
+    "project": { "type": "string" },
+    "archetype": {
+      "type": "string",
+      "enum": ["ui", "audit", "feature", "plan", "infra", "general"],
+      "default": "general"
+    },
+    "created_at": { "type": "string", "format": "date-time" },
+    "terminal": { "type": "string" },
+    "machine": { "type": ["string", "null"] },
+    "cwd": { "type": "string" },
+    "git": {
+      "type": "object",
+      "properties": {
+        "branch": { "type": "string" },
+        "commit": { "type": "string" },
+        "main_merged": { "type": ["boolean", "null"] },
+        "pushed": { "type": ["boolean", "null"] },
+        "pr_url": { "type": ["string", "null"] },
+        "clean": { "type": ["boolean", "null"] },
+        "deploy_url": { "type": ["string", "null"] },
+        "verified_by_cli": { "type": "boolean" },
+        "cli_warning": { "type": ["string", "null"] }
+      }
+    },
+    "cards": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "required": ["id", "label", "blocks"],
+        "properties": {
+          "id": { "type": "string" },
+          "label": { "type": "string", "maxLength": 28 },
+          "blocks": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/$defs/block" }
+          }
+        }
+      }
+    },
+    "blocks": {
+      "type": "array",
+      "description": "Optional flat block list; auto-grouped into logical Story cards when cards[] is omitted.",
+      "items": { "$ref": "#/$defs/block" }
+    }
+  },
+  "$defs": {
+    "block": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "verdict_hero",
+            "git_delivery",
+            "bluf_summary",
+            "kpi_strip",
+            "proof_matrix",
+            "unverified_gaps",
+            "check_suite",
+            "command_receipt",
+            "api_probe",
+            "mcp_tool_matrix",
+            "screenshot_scrub",
+            "before_after",
+            "story_steps",
+            "media_gallery",
+            "media_clip",
+            "file_changes",
+            "key_diff",
+            "audit_findings",
+            "security_scorecard",
+            "perf_waterfall",
+            "decision_card",
+            "assumptions_list",
+            "risk_callout",
+            "deploy_status",
+            "timeline",
+            "live_links",
+            "next_actions_picker",
+            "artifact_notes"
+          ]
+        }
+      }
+    }
+  }
+}

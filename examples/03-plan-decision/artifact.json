@@ -1,0 +1,167 @@
+{
+  "version": "1",
+  "id": "demo-03-plan-decision",
+  "lang": "tr",
+  "status": "KARAR HAZIR",
+  "title": "BrowserTalk v2 — Kredi Defteri & Ödeme Mimarisi",
+  "bluf": "İki ödeme mimarisi kıyaslandı: çift-kayıtlı (ledger) + ön-provizyon modeli hem finansal tutarlılık hem düşük gecikme açısından net kazanan. Onayınla 1. faz kodlamaya geçebiliriz.",
+  "project": "browsertalk-v2",
+  "archetype": "plan",
+  "created_at": "2026-12-04T00:46:00Z",
+  "cwd": "/Users/mac/dev/herdr-artifacts",
+  "git": {
+    "branch": "plan/billing-ledger",
+    "commit": "419bc82",
+    "main_merged": false,
+    "pushed": true,
+    "pr_url": null,
+    "clean": true,
+    "deploy_url": null
+  },
+  "cards": [
+    {
+      "id": "ozet",
+      "label": "Öneri & Karar",
+      "blocks": [
+        {
+          "type": "decision_card",
+          "question": "Kullanıcı oturum kredileri nasıl düşülsün?",
+          "options": [
+            {
+              "title": "Seçenek A — Çift-Kayıtlı Ledger + 5 dk Ön-Provizyon",
+              "recommended": true,
+              "impact": "Müşteri asla eksiye düşmez, kopan oturumlarda fazla ücret kesilmez ve muhasebe %100 denetlenebilir kalır.",
+              "pros": [
+                "Oturum başında tek DB yazımı (gecikme ~18 ms)",
+                "İade, bonus ve ekip paylaşımı aynı defterden yönetilir",
+                "Yarış koşulu (race condition) atomik SQL kilidiyle sıfırlanır"
+              ],
+              "cons": [
+                "İlk kurulumda 2 yeni tablo + 1 reconcile cron'u gerekir (+0.5 gün)"
+              ]
+            },
+            {
+              "title": "Seçenek B — Basit Bakiye Sütunu + Oturum Sonu Düşüm",
+              "recommended": false,
+              "impact": "Hızlı çıkar ama paralel açılan 5 sekmede müşteri bakiyesi eksiye düşebilir ve itirazlarda geçmiş izi bulunamaz.",
+              "pros": [
+                "Tek sütun değişikliğiyle 2 saatte biter"
+              ],
+              "cons": [
+                "Paralel oturumlarda çift harcama riski",
+                "Destek ekibi 'kredim nereye gitti?' sorusunu yanıtlayamaz"
+              ]
+            }
+          ]
+        },
+        {
+          "type": "perf_waterfall",
+          "title": "Tahmini Oturum Açılış Gecikmesi (Seçenek A)",
+          "unit": "ms",
+          "spans": [
+            { "label": "Auth & Session", "start": 0, "duration": 14, "tone": "ok" },
+            { "label": "Ledger Ön-Provizyon", "start": 14, "duration": 18, "tone": "accent" },
+            { "label": "Container Başlatma", "start": 32, "duration": 68, "tone": "warn" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "risk",
+      "label": "Varsayımlar & Risk",
+      "blocks": [
+        {
+          "type": "risk_callout",
+          "level": "ORTA",
+          "title": "Mevcut beta kullanıcılarının bakiyeleri tek seferlik migration gerektirir",
+          "body": "Eski bakiye sütunundaki rakamlar açılış kaydı olarak yeni ledger tablosuna aktarılacak; geçiş 30 saniyeden kısa sürer ve geri alınabilir."
+        },
+        {
+          "type": "assumptions_list",
+          "items": [
+            { "assumption": "Minimum faturalama birimi 1 saniye değil 15 saniyelik dilimler olacak.", "revert": "pricing_config.billing_granularity_sec değerini 1 yap." },
+            { "assumption": "Ön-provizyon 15 dakika sonra kapanmamışsa cron otomatik serbest bırakır.", "revert": "reconcile_ttl_minutes parametresini değiştir." }
+          ]
+        },
+        {
+          "type": "timeline",
+          "title": "Önerilen Uygulama Sırası",
+          "events": [
+            { "time": "Gün 1", "title": "Ledger şeması & atomik SQL testleri", "detail": "Paralel 20 istek yarış testi dahil", "status": "ok" },
+            { "time": "Gün 2", "title": "Stripe Top-up + otomatik iade akışı", "detail": "Idempotency korumalı webhook", "status": "ok" },
+            { "time": "Gün 3", "title": "Dashboard bakiye geçmişi ekranı", "detail": "Kullanıcı her hareketi satır satır görür", "status": "ok" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "kanit",
+      "label": "Kanıt & Eksik",
+      "blocks": [
+        {
+          "type": "proof_matrix",
+          "rows": [
+            { "claim": "Mevcut D1/Postgres şeması incelendi, çakışan tablo yok", "evidence": "schema/billing.sql + 4 migration dosyası okundu", "result": "PASS" },
+            { "claim": "Paralel oturum senaryoları modellendi", "evidence": "5 eşzamanlı sekme + kesinti senaryosu doğrulandı", "result": "PASS" }
+          ]
+        },
+        {
+          "type": "unverified_gaps",
+          "items": [
+            "Bu bir mimari karar paketidir — henüz üretim kodu yazılmadı, seçtiğin yöne göre kodlamaya başlanacak.",
+            "Kurumsal faturalama (ay sonu toplu ödeme) kapsam dışı bırakıldı."
+          ]
+        },
+        {
+          "type": "artifact_notes",
+          "items": [
+            "Stripe webhook handler'ında 2 eski test fixture'ı güncelliğini yitirmiş; uygulama sırasında temizlenecek."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sonraki",
+      "label": "Sonraki Adımlar",
+      "blocks": [
+        {
+          "type": "next_actions_picker",
+          "title": "Hangi Adımlarla Başlayalım?",
+          "items": [
+            {
+              "id": "pl-1",
+              "title": "Seçenek A'yı onayla — 1. Faz (Ledger şeması + yarış testleri) kodlamasına başla",
+              "detail": "Önerilen çift-kayıtlı defter tabloları, migration ve 20 paralel istek stres testi yazılır.",
+              "prompt": "Seçenek A'yı onaylıyorum. 1. Faz olarak ledger şemasını, migration'ı ve paralel yarış testlerini uygulayıp doğrula.",
+              "recommended": true
+            },
+            {
+              "id": "pl-2",
+              "title": "Eski beta kullanıcıları için güvenli bakiye aktarım script'i hazırla",
+              "detail": "Dry-run destekli, mevcut bakiyeleri sıfır kayıpla ledger açılış satırına çeviren script üretilir.",
+              "prompt": "Mevcut beta kullanıcı bakiyelerini dry-run destekli şekilde yeni ledger tablosuna aktaran migration script'ini yaz."
+            },
+            {
+              "id": "pl-3",
+              "title": "Bakiye kritik eşiğe düşünce kullanıcıya uyarı ve otomatik yükleme ekle",
+              "detail": "Kullanıcı oturum ortasında kesinti yaşamaz; gelir sürekliliği artar.",
+              "prompt": "Bakiye eşiği düşünce otomatik top-up ve kullanıcı bildirimi akışını plana ve uygulamaya dahil et."
+            },
+            {
+              "id": "pl-4",
+              "title": "Kurumsal müşteriler için ay sonu faturalı (postpaid) modunu da şimdiden tasarla",
+              "detail": "Büyük B2B hesapların kredi limitli çalışabilmesi için ledger'a kredi limiti alanı eklenir.",
+              "prompt": "Ledger şemasına kurumsal postpaid kredi limiti desteğini de ekle."
+            },
+            {
+              "id": "pl-5",
+              "title": "Plan dokümanını main branch'e birleştir",
+              "detail": "plan/billing-ledger branch'indeki dokümanlar main'e taşınır.",
+              "prompt": "Plan dokümanlarını main branch'ine birleştir ve push'la."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

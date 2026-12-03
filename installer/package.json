@@ -1,0 +1,14 @@
+{
+  "name": "herdr-artifacts-installer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Interactive React Ink installer for Herdr Artifacts (mods, CLI, skill, global harness instructions)",
+  "bin": {
+    "herdr-artifacts-install": "./index.mjs"
+  },
+  "dependencies": {
+    "ink": "^5.1.0",
+    "react": "^18.3.1"
+  }
+}

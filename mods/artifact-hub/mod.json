@@ -1,0 +1,11 @@
+{
+  "name": "artifact-hub",
+  "title": "Artifact Hub",
+  "description": "Zero-pixel background controller watching herdr.artifact terminal labels across local and remote machines, managing v1/v2 history, staleness, unread queue, and side-pane lifecycle.",
+  "entry": "main.js",
+  "commands": [
+    { "name": "history-toggle", "about": "Toggle Artifact history & archive drawer" },
+    { "name": "open-id", "about": "Open a specific artifact by id (via shared intent)" },
+    { "name": "scan-now", "about": "Force rescan of local artifact store and terminal labels" }
+  ]
+}

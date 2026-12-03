@@ -1,0 +1,6 @@
+{
+  "name": "artifact-pane",
+  "title": "Artifact",
+  "description": "Dark-mode native GPUI Story Deck & 28-component completion artifact pane with preload hover-scrub, interactive next-action picker, and Herdr-native repo-aware Q&A chat.",
+  "entry": "main.js"
+}

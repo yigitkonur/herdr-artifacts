@@ -1,0 +1,1076 @@
+// Warm Sepia Editorial Story Deck — Native GPUI Artifact Pane.
+// Instagram Story Law: EVERY slide fits cleanly on ONE screen with zero cramped overflow.
+// Heavy visual blocks (before_after, screenshot_scrub, media_gallery) automatically receive
+// their own dedicated full-pane Story slides so nothing is ever clipped below the fold.
+
+import { View, div, image } from "gpui-kit";
+import { v_flex, h_flex, Input, InputState } from "gpui-base";
+import {
+  appHome, checking, closeOverlay, exec, home, notify, openOverlay,
+  panes, props, readTextFile, run, setShared, shared, terminals
+} from "herdr";
+import { hairline, PAPER, renderBlock, renderQuietGitLine, SANS, semanticInk, SERIF, textAction } from "./components.js";
+import { askArtifactNative, composeSelectedActionsPrompt, sendToTerminal } from "./chat.js";
+import { formatAge, tr } from "./i18n.js";
+
+const SAFE_KEY = (s) => String(s ?? "art").replace(/[^a-zA-Z0-9._-]+/g, "_").slice(-64);
+const SOLO_SLIDE_TYPES = new Set(["before_after", "screenshot_scrub", "media_gallery", "media_clip"]);
+
+function collectMediaRefs(artifact) {
+  const out = [];
+  const seen = new Set();
+  const add = (p) => {
+    if (!p || /^https?:\/\//i.test(p) || seen.has(p)) return;
+    seen.add(p);
+    out.push(p);
+  };
+  for (const card of artifact?.cards || []) {
+    for (const b of card.blocks || []) {
+      if (b.type === "screenshot_scrub") (b.frames || []).forEach((f) => add(f?.path));
+      else if (b.type === "before_after") { add(b.before?.path); add(b.after?.path); }
+      else if (b.type === "story_steps") (b.steps || []).forEach((st) => add(st?.image));
+      else if (b.type === "media_gallery") (b.items || []).forEach((it) => add(it?.path));
+      else if (b.type === "media_clip") add(b.poster);
+    }
+  }
+  return out;
+}
+
+// Enforce the 1-screen Instagram Story rule: if a card packs multiple heavy visual blocks
+// together (e.g. before_after + screenshot_scrub), split each heavy visual into its own full-pane slide!
+function expandStorySlides(artifact) {
+  const rawCards = artifact?.cards || [];
+  const slides = [];
+  for (const card of rawCards) {
+    const blocks = card.blocks || [];
+    const heavyCount = blocks.filter((b) => SOLO_SLIDE_TYPES.has(b?.type)).length;
+    if (heavyCount <= 1 && !(heavyCount === 1 && blocks.length > 1)) {
+      slides.push({ id: card.id, label: card.label, blocks, isCover: slides.length === 0 });
+      continue;
+    }
+    let acc = [];
+    const flushAcc = (suffix) => {
+      if (!acc.length) return;
+      slides.push({ id: `${card.id}-${suffix}`, label: card.label, blocks: acc, isCover: slides.length === 0 });
+      acc = [];
+    };
+    blocks.forEach((b, idx) => {
+      if (SOLO_SLIDE_TYPES.has(b?.type)) {
+        flushAcc(`pre-${idx}`);
+        const autoLabel = b.type === "before_after"
+          ? "Önce / Sonra"
+          : b.type === "screenshot_scrub"
+            ? `Görsel tur (${(b.frames || []).length})`
+            : b.type === "media_gallery"
+              ? `Galeri (${(b.items || []).length})`
+              : (b.title || card.label);
+        slides.push({ id: `${card.id}-solo-${idx}`, label: autoLabel, blocks: [b], isCover: false });
+      } else {
+        acc.push(b);
+      }
+    });
+    flushAcc("post");
+  }
+  return slides;
+}
+
+export default class ArtifactPane extends View {
+  init(_props, cx) {
+    const p = props() ?? {};
+    this.isLightbox = Boolean(p.lightbox);
+    this.handle = cx.focus_handle();
+
+    if (this.isLightbox) {
+      this.lbImages = Array.isArray(p.images) ? p.images : [];
+      this.lbIndex = Math.max(0, Math.min(this.lbImages.length - 1, Number(p.index || 0)));
+      if (!checking()) this.handle.focus();
+      return;
+    }
+
+    this.manifestPath = p.manifest || p.file || null;
+    this.on = p.on || null;
+    this.terminalAddr = p.terminal || null;
+    this.paneHeight = 760;
+
+    this.loading = true;
+    this.error = null;
+    this.artifact = null;
+    this.slides = [];
+    this.lang = "tr";
+    this.baseDir = "";
+    this.mediaMap = new Map();
+    this.cardIndex = Number(p.initialCard || 0);
+    this._initialCardPending = Number(p.initialCard || 0);
+    this.verticalMode = false;
+    this.versionMenuOpen = false;
+    this.scrubIndex = {};
+    this.baMode = {};
+    this.baFlip = {};
+    this.expandedIds = new Set();
+    this.diffEditors = new Map();
+    this.selectedActions = new Set();
+    this.hoveredAction = null;
+    this.sharing = false;
+    this.shareMenuOpen = false;
+    this.shareUrl = null;
+
+    this.chatMode = "send";
+    this.powerMode = false;
+    this.chatOpen = false;
+    this.chatBusy = false;
+    this.chatMessages = [];
+    this.editingProposalId = null;
+    this.lastReloadSeq = 0;
+
+    this.inputState = InputState.new({ placeholder: tr("tr").sendPlaceholder });
+    this.inputState.on("submit", (_e, c2) => this.handlePrimarySubmit(c2));
+    this.inputFocused = false;
+    this.inputState.on("focus", () => { this.inputFocused = true; });
+    this.inputState.on("blur", () => { this.inputFocused = false; });
+
+    this.reviseInput = InputState.new({ placeholder: "Taslağı düzenle veya yeniden yazım notu ver…" });
+
+    if (!checking()) {
+      this.loadManifest(this.manifestPath, cx);
+    }
+  }
+
+  resolveAssetPath(relPath) {
+    if (!relPath) return null;
+    if (relPath.startsWith("/")) return relPath;
+    return this.baseDir ? `${this.baseDir}/${relPath}` : relPath;
+  }
+
+  toggleExpand(id) {
+    if (this.expandedIds.has(id)) this.expandedIds.delete(id);
+    else this.expandedIds.add(id);
+  }
+
+  openLightbox(images, index = 0) {
+    openOverlay({
+      mod: "artifact-pane",
+      kind: "dialog",
+      width: 0.9,
+      height: 0.9,
+      props: { lightbox: true, images, index }
+    });
+  }
+
+  async loadManifest(manifestPath, cx) {
+    if (!manifestPath) {
+      this.loading = false;
+      this.error = tr(this.lang).noArtifact;
+      cx.notify();
+      return;
+    }
+    this.manifestPath = manifestPath;
+    this.baseDir = manifestPath.replace(/\/[^/]+$/, "");
+    this.loading = true;
+    this.error = null;
+    this.versionMenuOpen = false;
+    this.scrubIndex = {};
+    this.baMode = {};
+    this.baFlip = {};
+    this.expandedIds.clear();
+    this.diffEditors.clear();
+    this.selectedActions.clear();
+    this.hoveredAction = null;
+    this.mediaMap.clear();
+    cx.notify();
+
+    try {
+      const rawText = await readTextFile(manifestPath, { on: this.on });
+      if (!rawText) throw new Error(`Dosya okunamadı: ${manifestPath}`);
+      const parsed = JSON.parse(rawText);
+      this.artifact = parsed;
+      this.slides = expandStorySlides(parsed);
+      const want = this._initialCardPending != null ? this._initialCardPending : 0;
+      this._initialCardPending = null;
+      this.cardIndex = Math.max(0, Math.min(Math.max(0, this.slides.length - 1), want));
+      this.lang = parsed.lang === "en" ? "en" : "tr";
+      if (!this.terminalAddr && parsed.terminal) this.terminalAddr = parsed.terminal;
+      this.loading = false;
+      this.syncInputPlaceholder();
+      cx.notify();
+      await this.preloadAllMedia(cx);
+    } catch (err) {
+      this.error = String(err?.message || err);
+      this.loading = false;
+      cx.notify();
+    }
+  }
+
+  async preloadAllMedia(cx) {
+    const refs = collectMediaRefs(this.artifact);
+    if (refs.length === 0) return;
+    const cacheKey = SAFE_KEY(`${this.on || "local"}-${this.artifact?.id || this.manifestPath}`);
+    const relDir = `data/artifact-cache/${cacheKey}`;
+    const absDir = `${appHome()}/${relDir}`;
+    await exec("mkdir", ["-p", absDir]);
+
+    if (!this.on) {
+      const script = `
+        dst="$1"; shift
+        for pair in "$@"; do
+          src="\${pair%%|*}"
+          name="\${pair#*|}"
+          [ -f "$src" ] && [ ! -f "$dst/$name" ] && cp "$src" "$dst/$name"
+        done
+        true
+      `;
+      const pairs = refs.map((r, i) => ({
+        r,
+        src: this.resolveAssetPath(r),
+        name: `${String(i + 1).padStart(3, "0")}-${SAFE_KEY(r.split("/").pop())}`
+      }));
+      await exec("sh", ["-c", script, "art-cp", absDir, ...pairs.map((p) => `${p.src}|${p.name}`)]);
+      for (const p of pairs) this.mediaMap.set(p.r, `${relDir}/${p.name}`);
+      cx.notify();
+      return;
+    }
+
+    const batchSize = 4;
+    for (let i = 0; i < refs.length; i += batchSize) {
+      const slice = refs.slice(i, i + batchSize);
+      await Promise.all(
+        slice.map(async (r, offset) => {
+          const idx = i + offset + 1;
+          const src = this.resolveAssetPath(r);
+          const name = `${String(idx).padStart(3, "0")}-${SAFE_KEY(r.split("/").pop())}`;
+          const targetAbs = `${absDir}/${name}`;
+          const b64 = await exec("sh", ["-c", 'base64 < "$1" | tr -d "\\n"', "art-b64", src], { on: this.on });
+          if (b64.code === 0 && b64.stdout) {
+            await exec("sh", ["-c", 'printf "%s" "$1" | base64 -d > "$2"', "art-dec", b64.stdout, targetAbs]);
+            this.mediaMap.set(r, `${relDir}/${name}`);
+          }
+        })
+      );
+      cx.notify();
+    }
+  }
+
+  syncInputPlaceholder() {
+    const curVal = this.inputState.value();
+    const s = tr(this.lang);
+    const ph = this.chatMode === "send"
+      ? s.sendPlaceholder
+      : (this.powerMode ? s.powerPlaceholder : s.askPlaceholder);
+    this.inputState = InputState.new({ placeholder: ph, value: curVal });
+    this.inputState.on("submit", (_e, c2) => this.handlePrimarySubmit(c2));
+    this.inputState.on("focus", () => { this.inputFocused = true; });
+    this.inputState.on("blur", () => { this.inputFocused = false; });
+  }
+
+  isStale() {
+    if (!this.artifact) return false;
+    if (this.terminalAddr) {
+      const liveTerm = terminals().find((x) => x.address === this.terminalAddr);
+      if (liveTerm && liveTerm.status === "working") {
+        const createdMs = Date.parse(this.artifact.created_at || "") || 0;
+        if (createdMs && Date.now() - createdMs > 15000) return true;
+      }
+    }
+    const hubState = shared("artifacts") ?? {};
+    return Boolean(hubState.byId?.[this.artifact.id]?.stale);
+  }
+
+  findOwnTabAndPane() {
+    const myPaneId = props()?.pane || null;
+    const all = panes();
+    const me = myPaneId ? all.find((x) => x.pane === myPaneId) : all.find((x) => x.mod === "artifact-pane");
+    const termPane = me ? all.find((x) => x.tab === me.tab && x.terminal) : null;
+    return { myPane: me, termPane };
+  }
+
+  resolveTargetTerminal() {
+    if (this.terminalAddr) return this.terminalAddr;
+    return this.findOwnTabAndPane().termPane?.terminal || null;
+  }
+
+  async handlePrimarySubmit(cx) {
+    const s = tr(this.lang);
+    if (this.chatMode === "send") {
+      const msg = composeSelectedActionsPrompt(this.artifact, this.selectedActions, this.inputState.value(), this.lang);
+      if (!msg.trim()) return;
+      const target = this.resolveTargetTerminal();
+      if (!target) {
+        cx.write_to_clipboard(msg);
+        notify({ title: s.noTerminalToast, level: "warning" });
+        return;
+      }
+      const res = await sendToTerminal(target, msg);
+      if (res.ok) {
+        this.selectedActions.clear();
+        this.inputState.set_value("");
+        notify({ title: s.sentToast, body: msg.slice(0, 90), level: "success" });
+      } else {
+        cx.write_to_clipboard(msg);
+        notify({ title: "Gönderilemedi, panoya kopyalandı", body: res.error, level: "error" });
+      }
+      cx.notify();
+      return;
+    }
+
+    const q = this.inputState.value().trim();
+    if (!q || this.chatBusy) return;
+    this.inputState.set_value("");
+    await this.runAskTurn(q, cx);
+  }
+
+  async runAskTurn(question, cx) {
+    this.chatOpen = true;
+    this.chatBusy = true;
+    const historySnapshot = [...this.chatMessages];
+    this.chatMessages.push({ id: `u-${Date.now()}`, role: "user", text: question });
+    cx.notify();
+
+    const target = this.resolveTargetTerminal();
+    const res = await askArtifactNative({
+      artifact: this.artifact,
+      manifestPath: this.manifestPath,
+      terminal: target,
+      machine: this.on,
+      cwd: this.artifact?.cwd || null,
+      history: historySnapshot,
+      question,
+      powerMode: this.powerMode,
+      lang: this.lang
+    });
+
+    this.chatBusy = false;
+    if (res.ok) {
+      this.chatMessages.push({
+        id: `a-${Date.now()}`,
+        role: "assistant",
+        text: res.text || "(Yanıt boş)",
+        engine: res.engine,
+        proposal: res.proposal
+      });
+    } else {
+      this.chatMessages.push({
+        id: `e-${Date.now()}`,
+        role: "assistant",
+        text: `Hata (${res.engine}): ${res.error}`,
+        engine: res.engine,
+        proposal: null
+      });
+    }
+    cx.notify();
+  }
+
+  async approveProposal(msg, cx) {
+    if (!msg?.proposal) return;
+    const target = msg.proposal.target || this.resolveTargetTerminal();
+    const text = this.editingProposalId === msg.id ? this.reviseInput.value().trim() : msg.proposal.text;
+    if (!text) return;
+    msg.proposal.text = text;
+    this.editingProposalId = null;
+
+    if (!target) {
+      cx.write_to_clipboard(text);
+      msg.proposal.status = "cancelled";
+      notify({ title: tr(this.lang).noTerminalToast, level: "warning" });
+      cx.notify();
+      return;
+    }
+    const res = await sendToTerminal(target, text);
+    if (res.ok) {
+      msg.proposal.status = "sent";
+      notify({ title: "Taslak gönderildi", body: text.slice(0, 90), level: "success" });
+    } else {
+      notify({ title: "Gönderilemedi", body: res.error, level: "error" });
+    }
+    cx.notify();
+  }
+
+  async openInBrowser() {
+    if (!this.manifestPath) return;
+    const cli = `${home()}/.local/bin/herdr-artifact`;
+    await exec("sh", ["-c", `"$1" preview "$2" --seconds 300 >/dev/null 2>&1 &`, "art-prev", cli, this.manifestPath]);
+    notify({ title: "Tarayıcıda açılıyor (ui-sdk.dev)", level: "info" });
+  }
+
+  async shareArtifact(ttl, cx) {
+    if (!this.manifestPath || this.sharing) return;
+    this.sharing = true;
+    this.shareMenuOpen = false;
+    cx.notify();
+    const cli = `${home()}/.local/bin/herdr-artifact`;
+    const res = await exec(cli, ["share", this.manifestPath, "--ttl", ttl || "30d"]);
+    this.sharing = false;
+    if (res.code === 0) {
+      try {
+        const parsed = JSON.parse(res.stdout);
+        if (parsed.url) {
+          this.shareUrl = parsed.url;
+          cx.write_to_clipboard(parsed.url);
+          // Persist share_url into shared("artifacts") so history drawer can copy it too
+          const hub = shared("artifacts") ?? {};
+          if (this.artifact?.id && hub.byId?.[this.artifact.id]) {
+            const byId = { ...hub.byId, [this.artifact.id]: { ...hub.byId[this.artifact.id], share_url: parsed.url } };
+            setShared("artifacts", { ...hub, byId, updatedAt: Date.now() });
+          }
+          notify({ title: ttl === "permanent" ? "Kalıcı paylaşım bağlantısı kopyalandı" : "30 günlük bağlantı kopyalandı", body: parsed.url, level: "success" });
+        }
+      } catch {}
+    } else {
+      notify({ title: "Paylaşılamadı", body: (res.stderr || "").slice(0, 120), level: "warning" });
+    }
+    cx.notify();
+  }
+
+  markReadAndClose(andSettle) {
+    const { myPane } = this.findOwnTabAndPane();
+    const hub = shared("artifacts") ?? {};
+    if (this.artifact?.id) {
+      const byId = { ...(hub.byId || {}) };
+      const cur = byId[this.artifact.id] || { id: this.artifact.id };
+      byId[this.artifact.id] = {
+        ...cur,
+        read_at: Date.now(),
+        acked_at: andSettle ? Date.now() : cur.acked_at || null,
+        archived: andSettle ? true : Boolean(cur.archived)
+      };
+      setShared("artifacts", { ...hub, byId, updatedAt: Date.now() });
+    }
+    if (andSettle && myPane?.tab) run("tab.settle", { tab: myPane.tab });
+    if (myPane?.pane) run("pane.close", { pane: myPane.pane });
+  }
+
+  onKeyDown(e, cx) {
+    if (this.isLightbox) {
+      if (e.key === "escape") { closeOverlay(props().overlay); cx.stop_propagation(); }
+      else if (e.key === "right" && this.lbImages.length > 0) {
+        this.lbIndex = (this.lbIndex + 1) % this.lbImages.length;
+        cx.stop_propagation(); cx.notify();
+      } else if (e.key === "left" && this.lbImages.length > 0) {
+        this.lbIndex = (this.lbIndex - 1 + this.lbImages.length) % this.lbImages.length;
+        cx.stop_propagation(); cx.notify();
+      }
+      return;
+    }
+
+    if (this.inputFocused || this.editingProposalId) return;
+    if (e.modifiers?.platform || e.modifiers?.control || e.modifiers?.alt) return;
+    const slides = this.slides;
+    if (!slides.length) return;
+
+    const k = e.key;
+    if (k === "right") {
+      this.cardIndex = Math.min(slides.length - 1, this.cardIndex + 1);
+      cx.stop_propagation(); cx.notify();
+    } else if (k === "left") {
+      this.cardIndex = Math.max(0, this.cardIndex - 1);
+      cx.stop_propagation(); cx.notify();
+    } else if (k >= "1" && k <= "9") {
+      const idx = Number(k) - 1;
+      if (idx < slides.length) { this.cardIndex = idx; cx.stop_propagation(); cx.notify(); }
+    } else if (k === "v") {
+      this.verticalMode = !this.verticalMode;
+      cx.stop_propagation(); cx.notify();
+    } else if (k === "space") {
+      const slide = slides[this.cardIndex];
+      const scrub = (slide?.blocks || []).find((b) => b.type === "screenshot_scrub");
+      if (scrub && scrub.frames?.length) {
+        const keyPrefix = `s${this.cardIndex}-b${slide.blocks.indexOf(scrub)}`;
+        const cur = this.scrubIndex[keyPrefix] ?? 0;
+        const lbImgs = scrub.frames.map((f, i) => ({ rel: this.mediaMap.get(f.path), caption: f.caption || `Kare ${i + 1}` })).filter((x) => Boolean(x.rel));
+        if (lbImgs.length) { this.openLightbox(lbImgs, Math.min(cur, lbImgs.length - 1)); cx.stop_propagation(); }
+      }
+    }
+  }
+
+  renderLightbox(cx) {
+    const s = tr(this.lang);
+    const cur = this.lbImages[this.lbIndex];
+    return v_flex()
+      .id("art-lightbox")
+      .size_full()
+      .track_focus(this.handle)
+      .on_key_down((e, c2) => this.onKeyDown(e, c2))
+      .font_family(SANS)
+      .bg("#161411F5")
+      .border_1()
+      .border_color("#363029")
+      .p(20)
+      .gap(14)
+      .child(
+        h_flex()
+          .w_full()
+          .justify_between()
+          .items_center()
+          .child(div().text_size(13.5).font_medium().text_color(PAPER.bg).child(cur ? `${this.lbIndex + 1} / ${this.lbImages.length}   ${cur.caption || ""}` : ""))
+          .child(textAction(`${s.close} (Esc)`, "lb-close", () => closeOverlay(props().overlay), { color: "#D6CFC3" }))
+      )
+      .child(
+        h_flex()
+          .flex_1()
+          .min_h(0)
+          .w_full()
+          .items_center()
+          .justify_center()
+          .bg("#0E0C0A")
+          .overflow_hidden()
+          .when(Boolean(cur?.rel), (el) => el.child(image(cur.rel).w_full().h_full()))
+      )
+      .child(
+        h_flex()
+          .w_full()
+          .justify_center()
+          .gap(18)
+          .child(textAction(`‹ ${s.prev}`, "lb-prev", (_e, c2) => {
+            this.lbIndex = (this.lbIndex - 1 + this.lbImages.length) % Math.max(1, this.lbImages.length);
+            c2.notify();
+          }, { color: "#D6CFC3" }))
+          .child(textAction(`${s.next} ›`, "lb-next", (_e, c2) => {
+            this.lbIndex = (this.lbIndex + 1) % Math.max(1, this.lbImages.length);
+            c2.notify();
+          }, { color: "#D6CFC3" }))
+      );
+  }
+
+  renderChatDrawer(cx) {
+    const s = tr(this.lang);
+    return v_flex()
+      .w_full()
+      .max_h(240)
+      .flex_none()
+      .border_t_1()
+      .border_color(PAPER.ruleStrong)
+      .bg(PAPER.surfaceHigh)
+      .child(
+        h_flex()
+          .px(24)
+          .py(7)
+          .items_center()
+          .justify_between()
+          .border_b_1()
+          .border_color(PAPER.rule)
+          .child(div().text_size(12).font_semibold().text_color(PAPER.ink).child("Artifact sohbeti"))
+          .child(
+            h_flex()
+              .gap(8)
+              .child(textAction(s.clearChat, "chat-clear", (_e, c2) => { this.chatMessages = []; this.chatOpen = false; c2.notify(); }))
+              .child(textAction(this.chatOpen ? "Gizle" : "Göster", "chat-fold", (_e, c2) => { this.chatOpen = !this.chatOpen; c2.notify(); }))
+          )
+      )
+      .when(this.chatOpen, (el) =>
+        el.child(
+          v_flex()
+            .id("art-chat-scroll")
+            .flex_1()
+            .min_h(0)
+            .overflow_y_scrollbar()
+            .px(24)
+            .py(10)
+            .gap(10)
+            .children(
+              this.chatMessages.map((m) =>
+                v_flex()
+                  .pl(12)
+                  .py(6)
+                  .border_l_2()
+                  .border_color(m.role === "user" ? PAPER.ink : PAPER.accent)
+                  .gap(4)
+                  .child(div().text_size(11).font_semibold().text_color(m.role === "user" ? PAPER.stone : PAPER.accent).child(m.role === "user" ? "Sen" : "Asistan"))
+                  .child(div().text_size(13).text_color(PAPER.ink).child(String(m.text || "")))
+                  .when(Boolean(m.proposal), (e2) => {
+                    const pr = m.proposal;
+                    const editing = this.editingProposalId === m.id;
+                    return v_flex()
+                      .mt(6)
+                      .p(11)
+                      .bg(PAPER.surface)
+                      .border_1()
+                      .border_color(PAPER.accent)
+                      .gap(7)
+                      .child(
+                        h_flex()
+                          .justify_between()
+                          .items_center()
+                          .child(div().text_size(12).font_semibold().text_color(PAPER.accent).child(s.powerDraftTitle))
+                          .when(pr.status === "sent", (e3) => e3.child(div().text_size(11.5).font_semibold().text_color(PAPER.ok).child(s.sentBadge)))
+                          .when(pr.status === "cancelled", (e3) => e3.child(div().text_size(11.5).text_color(PAPER.stone).child(s.cancelledBadge)))
+                      )
+                      .when(!editing, (e3) => e3.child(div().p(9).bg(PAPER.surfaceHigh).border_1().border_color(PAPER.rule).text_size(12.5).text_color(PAPER.ink).child(pr.text)))
+                      .when(editing, (e3) =>
+                        e3.child(
+                          Input.new(this.reviseInput)
+                            .w_full()
+                            .h(30)
+                            .px(8)
+                            .border_1()
+                            .border_color(PAPER.accent)
+                            .bg(PAPER.surfaceHigh)
+                            .text_size(12.5)
+                            .text_color(PAPER.ink)
+                        )
+                      )
+                      .when(pr.status === "pending", (e3) =>
+                        e3.child(
+                          h_flex()
+                            .gap(8)
+                            .child(textAction(s.approveSend, `prop-ok-${m.id}`, (_ev, c2) => this.approveProposal(m, c2), { primary: true }))
+                            .when(!editing, (e4) =>
+                              e4.child(textAction(s.reviseEdit, `prop-ed-${m.id}`, (_ev, c2) => {
+                                this.editingProposalId = m.id;
+                                this.reviseInput.set_value(pr.text);
+                                this.reviseInput.focus();
+                                c2.notify();
+                              }, { active: true }))
+                            )
+                            .when(editing, (e4) =>
+                              e4.child(textAction(s.reviseWithAi, `prop-ai-${m.id}`, (_ev, c2) => {
+                                const note = this.reviseInput.value().trim();
+                                this.editingProposalId = null;
+                                if (note) this.runAskTurn(`Önceki taslağı şu şekilde revize et: ${note}`, c2);
+                              }, { active: true }))
+                            )
+                            .child(textAction(s.cancel, `prop-no-${m.id}`, (_ev, c2) => {
+                              pr.status = "cancelled";
+                              this.editingProposalId = null;
+                              c2.notify();
+                            }))
+                        )
+                      );
+                  })
+              )
+            )
+            .when(this.chatBusy, (e2) => e2.child(div().text_size(12.5).text_color(PAPER.stone).child(s.asking)))
+        )
+      );
+  }
+
+  summarizeTrustAndCues() {
+    let proofTotal = 0;
+    let proofPass = 0;
+    let gaps = [];
+    let proofSlideIdx = -1;
+    let nextSlideIdx = -1;
+    let nextRecCount = 0;
+    this.slides.forEach((sl, sIdx) => {
+      for (const b of sl.blocks || []) {
+        if (b.type === "proof_matrix") {
+          proofSlideIdx = sIdx;
+          for (const r of b.rows || []) {
+            proofTotal++;
+            if (r.result === "PASS") proofPass++;
+          }
+        } else if (b.type === "unverified_gaps") {
+          if (proofSlideIdx < 0) proofSlideIdx = sIdx;
+          gaps = gaps.concat((b.items || []).filter(Boolean));
+        } else if (b.type === "next_actions_picker") {
+          nextSlideIdx = sIdx;
+          nextRecCount += (b.items || []).filter((x) => x.recommended).length;
+        }
+      }
+    });
+    const gapHints = gaps.slice(0, 2).map((g) => {
+      const idx = g.indexOf(":");
+      return idx > 1 && idx <= 24 ? g.slice(0, idx) : g.split(/\s+/).slice(0, 3).join(" ");
+    });
+    return { proofTotal, proofPass, gapCount: gaps.length, gapHints, proofSlideIdx, nextSlideIdx, nextRecCount };
+  }
+
+  orderBlocksForDigest(slide) {
+    const blocks = [...(slide.blocks || [])];
+    // On cover slide: put KPI numbers BEFORE bullet list so human eyes catch metrics in 0.5s!
+    if (slide.isCover) {
+      const kpiIdx = blocks.findIndex((b) => b.type === "kpi_strip");
+      const blufIdx = blocks.findIndex((b) => b.type === "bluf_summary");
+      if (kpiIdx > blufIdx && blufIdx >= 0) {
+        const [kpi] = blocks.splice(kpiIdx, 1);
+        blocks.splice(blufIdx, 0, kpi);
+      }
+      // Avoid repeating deploy_url if already in git strip
+      if (this.artifact?.git?.deploy_url) {
+        return blocks.filter((b) => b.type !== "deploy_status");
+      }
+      return blocks;
+    }
+    // Inverted pyramid of trust: on Proof/Gaps slide, surface unverified gaps ABOVE green checkmarks when gaps exist!
+    const gapIdx = blocks.findIndex((b) => b.type === "unverified_gaps" && (b.items || []).filter(Boolean).length > 0);
+    const proofIdx = blocks.findIndex((b) => b.type === "proof_matrix");
+    if (gapIdx > proofIdx && proofIdx >= 0) {
+      const [gapBlock] = blocks.splice(gapIdx, 1);
+      blocks.splice(proofIdx, 0, gapBlock);
+    }
+    return blocks;
+  }
+
+  shortSlideLabel(label) {
+    const s = String(label || "");
+    if (s.length <= 13) return s;
+    if (s.startsWith("Görsel tur")) return s.replace("Görsel tur", "Tur");
+    if (s.startsWith("Kanıt")) return "Kanıt";
+    if (s.startsWith("Sonraki")) return "Sonraki";
+    return s.slice(0, 12) + "…";
+  }
+
+  render(cx) {
+    if (this.isLightbox) return this.renderLightbox(cx);
+    // Hot-update in place if artifact-hub publishes a newer revision (v2/v3) for our tab
+    if (!checking()) {
+      const rel = shared("artifacts.reload");
+      if (rel?.seq && rel.seq > this.lastReloadSeq) {
+        const myTab = this.findOwnTabAndPane().myPane?.tab;
+        if (myTab && rel.tab === myTab && rel.manifest && rel.manifest !== this.manifestPath) {
+          this.lastReloadSeq = rel.seq;
+          this.on = rel.on || null;
+          if (rel.terminal) this.terminalAddr = rel.terminal;
+          this.loadManifest(rel.manifest, cx);
+        }
+      }
+    }
+    const s = tr(this.lang);
+    const art = this.artifact;
+    const slides = this.slides;
+    const activeSlide = slides[this.cardIndex] || null;
+    const history = Array.isArray(art?.history) ? art.history : [];
+    const stale = this.isStale();
+    const selCount = this.selectedActions.size;
+    const statusText = (s.statusLabel && s.statusLabel[art?.status]) || art?.status || "Tamamlandı";
+    const statusColor = semanticInk(art?.status || "TAMAMLANDI");
+
+    return v_flex()
+      .id("artifact-pane-root")
+      .size_full()
+      .track_focus(this.handle)
+      .on_size_change((size, c2) => {
+        if (size && Math.abs(size.height - this.paneHeight) > 8) {
+          this.paneHeight = size.height;
+          c2.notify();
+        }
+      })
+      .on_key_down((e, c2) => this.onKeyDown(e, c2))
+      .font_family(SANS)
+      .bg(PAPER.bg)
+      .text_color(PAPER.ink)
+      .cursor_default()
+
+      // 1. ULTRA-THIN TOP EDGE (Instagram Story progress segments + 34px utility line)
+      .when(Boolean(art) && !this.loading, (el) =>
+        el.child(
+          v_flex()
+            .w_full()
+            .flex_none()
+            .bg(PAPER.bg)
+            .when(slides.length > 1, (e2) =>
+              e2.child(
+                h_flex()
+                  .w_full()
+                  .px(24)
+                  .pt(8)
+                  .gap(5)
+                  .children(
+                    slides.map((sl, idx) =>
+                      div()
+                        .id(`story-seg-${idx}`)
+                        .flex_1()
+                        .h(3)
+                        .rounded(2)
+                        .cursor_pointer()
+                        .tooltip(`${idx + 1}. ${sl.label}`)
+                        .bg(!this.verticalMode && idx === this.cardIndex ? PAPER.accent : idx < this.cardIndex ? PAPER.inkSoft : PAPER.rule)
+                        .on_click((_ev, c2) => { this.cardIndex = idx; this.verticalMode = false; this.handle.focus(); c2.notify(); })
+                    )
+                  )
+              )
+            )
+            .child(
+              h_flex()
+                .w_full()
+                .min_h(34)
+                .px(16)
+                .py(5)
+                .gap(7)
+                .flex_wrap()
+                .items_center()
+                .child(div().size(7).rounded(4).flex_none().bg(statusColor))
+                .child(div().text_size(12).font_semibold().text_color(statusColor).child(statusText))
+                .when(art.git?.main_merged === true, (e2) => e2.child(div().text_size(12).text_color(PAPER.ok).child(s.onMain)))
+                .when(art.git?.main_merged === false, (e2) => e2.child(div().text_size(12).font_medium().text_color(PAPER.warn).child(s.notOnMain)))
+                .child(div().text_size(11.5).text_color(stale ? PAPER.warn : PAPER.faint).child(stale ? `${s.stale} (${formatAge(art.created_at, this.lang)})` : formatAge(art.created_at, this.lang)))
+                .when(history.length > 1, (e2) =>
+                  e2.child(textAction(`v${art.revision || history.length}`, "art-ver-btn", (_ev, c2) => {
+                    this.versionMenuOpen = !this.versionMenuOpen;
+                    c2.notify();
+                  }))
+                )
+                .child(div().flex_1())
+                .child(textAction(this.verticalMode ? s.storyView : s.allView, "mode-v-toggle", (_ev, c2) => {
+                  this.verticalMode = !this.verticalMode;
+                  c2.notify();
+                }, { active: this.verticalMode }))
+                .child(textAction(s.browser, "btn-browser", () => this.openInBrowser()))
+                .child(textAction(this.sharing ? "…" : (this.shareUrl ? "Link hazır" : s.share), "btn-share", (_ev, c2) => {
+                  this.shareMenuOpen = !this.shareMenuOpen;
+                  c2.notify();
+                }, { active: Boolean(this.shareUrl || this.shareMenuOpen) }))
+                .child(textAction(s.markRead, "btn-mark-read", () => this.markReadAndClose(false)))
+                .child(textAction(s.finish, "btn-ack-finish", () => this.markReadAndClose(true), { primary: true }))
+            )
+            .child(hairline())
+            .when(this.shareMenuOpen, (e2) =>
+              e2.child(
+                h_flex()
+                  .px(24)
+                  .py(7)
+                  .gap(10)
+                  .items_center()
+                  .bg(PAPER.surface)
+                  .border_b_1()
+                  .border_color(PAPER.rule)
+                  .child(div().text_size(12).text_color(PAPER.stone).child("Paylaşım süresi:"))
+                  .child(textAction("30 gün (varsayılan)", "sh-ttl-30d", (_ev, c2) => this.shareArtifact("30d", c2), { primary: true }))
+                  .child(textAction("Kalıcı", "sh-ttl-perm", (_ev, c2) => this.shareArtifact("permanent", c2), { active: true }))
+                  .when(Boolean(this.shareUrl), (e3) =>
+                    e3.child(textAction("Mevcut linki kopyala", "sh-copy-cur", (_ev, c2) => {
+                      c2.write_to_clipboard(this.shareUrl);
+                      notify({ title: "Bağlantı kopyalandı", body: this.shareUrl, level: "success" });
+                      this.shareMenuOpen = false;
+                      c2.notify();
+                    }))
+                  )
+                  .child(div().flex_1())
+                  .child(textAction("Kapat", "sh-close", (_ev, c2) => { this.shareMenuOpen = false; c2.notify(); }))
+              )
+            )
+            .when(this.versionMenuOpen && history.length > 1, (e2) =>
+              e2.child(
+                v_flex()
+                  .px(24)
+                  .py(8)
+                  .bg(PAPER.surface)
+                  .border_b_1()
+                  .border_color(PAPER.rule)
+                  .gap(4)
+                  .children(
+                    [...history].reverse().map((h, idx) =>
+                      h_flex()
+                        .id(`ver-item-${idx}`)
+                        .px(8)
+                        .py(5)
+                        .gap(10)
+                        .items_center()
+                        .cursor_pointer()
+                        .when(h.path === this.manifestPath, (e3) => e3.bg(PAPER.surfaceHigh))
+                        .hover((st) => st.bg(PAPER.hover))
+                        .on_click((_ev, c2) => this.loadManifest(h.path, c2))
+                        .child(div().font_semibold().text_size(12).text_color(PAPER.accent).child(`v${h.version}`))
+                        .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(PAPER.ink).child(String(h.title || "")))
+                        .child(div().text_size(11.5).text_color(PAPER.stone).child(formatAge(h.created_at, this.lang)))
+                    )
+                  )
+              )
+            )
+        )
+      )
+
+      // 2. FULL-PANE STORY SLIDE (one focused screen at a time!)
+      .child(
+        this.loading
+          ? h_flex().flex_1().items_center().justify_center().text_size(13.5).text_color(PAPER.stone).child(s.loading)
+          : this.error
+            ? div().flex_1().p(28).text_size(13.5).text_color(PAPER.danger).child(this.error)
+            : v_flex()
+                .id("art-story-canvas")
+                .flex_1()
+                .min_h(0)
+                .overflow_y_scrollbar()
+                .px(28)
+                .py(22)
+                .gap(18)
+                .children(
+                  (this.verticalMode ? slides : activeSlide ? [activeSlide] : []).map((slide, localIdx) => {
+                    const realIdx = this.verticalMode ? localIdx : this.cardIndex;
+                    const orderedBlocks = this.orderBlocksForDigest(slide);
+                    const cue = slide.isCover ? this.summarizeTrustAndCues() : null;
+                    return v_flex()
+                      .w_full()
+                      .gap(16)
+                      .when(slide.isCover, (e2) =>
+                        e2.child(
+                          v_flex()
+                            .w_full()
+                            .gap(9)
+                            .child(div().font_family(SERIF).text_size(27).font_bold().text_color(PAPER.ink).child(String(art.title || "")))
+                            .child(div().text_size(14.5).text_color(PAPER.inkSoft).child(String(art.bluf || "")))
+                            .when(Boolean(art.git), (e3) => e3.child(div().pt(1).child(renderQuietGitLine(art.git, this.lang))))
+                        )
+                      )
+                      .children(orderedBlocks.map((b, bIdx) => renderBlock(b, `s${realIdx}-b${bIdx}`, this, cx, { hideHeadline: slide.isCover })).filter(Boolean))
+                      // Slide 1 Trust & Human Action Cue (surfaces unverified gaps right on Slide 1!)
+                      .when(slide.isCover && Boolean(cue) && (cue.proofTotal > 0 || cue.gapCount > 0), (e2) =>
+                        e2.child(
+                          v_flex()
+                            .w_full()
+                            .mt(4)
+                            .pl(12)
+                            .pr(10)
+                            .py(9)
+                            .rounded(4)
+                            .border_l_2()
+                            .border_color(cue.gapCount > 0 ? PAPER.warn : PAPER.ok)
+                            .bg(cue.gapCount > 0 ? PAPER.warnTint : PAPER.okTint)
+                            .gap(4)
+                            .child(
+                              h_flex()
+                                .w_full()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(8)
+                                .child(
+                                  h_flex()
+                                    .gap(10)
+                                    .items_center()
+                                    .when(cue.proofTotal > 0, (e3) =>
+                                      e3.child(div().text_size(12.5).font_semibold().text_color(PAPER.ok).child(`✓ ${cue.proofPass}/${cue.proofTotal} kanıtlandı`))
+                                    )
+                                    .when(cue.gapCount > 0, (e3) =>
+                                      e3.child(div().text_size(12.5).font_semibold().text_color(PAPER.warn).child(`⚠ ${cue.gapCount} açık nokta${cue.gapHints.length ? ` (${cue.gapHints.join(", ")})` : ""}`))
+                                    )
+                                )
+                                .when(cue.proofSlideIdx > 0, (e3) =>
+                                  e3.child(textAction("Kanıta git ›", "cover-go-proof", (_ev, c2) => { this.cardIndex = cue.proofSlideIdx; this.verticalMode = false; c2.notify(); }, { color: cue.gapCount > 0 ? PAPER.warn : PAPER.ok }))
+                                )
+                            )
+                            .child(
+                              h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                  div().text_size(12).text_color(PAPER.inkSoft).child(
+                                    art.status === "KARAR HAZIR"
+                                      ? "Senden beklenen: önerilen yönü incele ve karar ver."
+                                      : (cue.nextSlideIdx > 0 && cue.nextRecCount > 0
+                                          ? `Senden beklenen: inceleyip Bitir de — istersen son kartta ${cue.nextRecCount} önerilen takip adımı var.`
+                                          : "Senden beklenen: incele ve uygunsa Bitir de.")
+                                  )
+                                )
+                                .when(cue.nextSlideIdx > 0, (e3) =>
+                                  e3.child(textAction("Adımlara git ›", "cover-go-next", (_ev, c2) => { this.cardIndex = cue.nextSlideIdx; this.verticalMode = false; c2.notify(); }, { color: PAPER.accent }))
+                                )
+                            )
+                        )
+                      )
+                      .when(this.verticalMode && realIdx < slides.length - 1, (e2) => e2.child(div().py(10).child(hairline())));
+                  })
+                )
+      )
+
+      // 3. STORY PAGER STRIP (clean slide-by-slide navigation)
+      .when(Boolean(art) && !this.loading && !this.verticalMode && slides.length > 1, (el) =>
+        el.child(
+          h_flex()
+            .w_full()
+            .flex_none()
+            .px(16)
+            .py(7)
+            .gap(8)
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .border_t_1()
+            .border_color(PAPER.rule)
+            .bg(PAPER.bg)
+            .child(
+              this.cardIndex > 0
+                ? textAction(`‹ ${slides[this.cardIndex - 1].label}`, "story-prev", (_e, c2) => { this.cardIndex--; this.handle.focus(); c2.notify(); }, { color: PAPER.inkSoft })
+                : div().w(72)
+            )
+            .child(
+              h_flex()
+                .gap(10)
+                .items_center()
+                .children(
+                  slides.map((sl, idx) =>
+                    div()
+                      .id(`story-nav-${idx}`)
+                      .cursor_pointer()
+                      .text_size(11.5)
+                      .when(idx === this.cardIndex, (e2) => e2.font_semibold().text_color(PAPER.ink))
+                      .when(idx !== this.cardIndex, (e2) => e2.text_color(PAPER.faint).hover((st) => st.text_color(PAPER.inkSoft)))
+                      .on_click((_ev, c2) => { this.cardIndex = idx; this.handle.focus(); c2.notify(); })
+                      .child(this.shortSlideLabel(sl.label))
+                      .tooltip(`${idx + 1}. ${sl.label}`)
+                  )
+                )
+            )
+            .child(
+              this.cardIndex < slides.length - 1
+                ? textAction(`${slides[this.cardIndex + 1].label} ›`, "story-next", (_e, c2) => { this.cardIndex++; this.handle.focus(); c2.notify(); }, { color: PAPER.accent })
+                : div().w(72)
+            )
+        )
+      )
+
+      // 4. EXPANDABLE CHAT DRAWER
+      .when(this.chatMessages.length > 0 || this.chatBusy, (el) => el.child(this.renderChatDrawer(cx)))
+
+      // 5. CALM SINGLE-ROW BOTTOM DOCK (zero duplicate button labels!)
+      .when(Boolean(art) && !this.loading, (el) =>
+        el.child(
+          h_flex()
+            .w_full()
+            .flex_none()
+            .px(14)
+            .py(8)
+            .gap(6)
+            .items_center()
+            .bg(PAPER.surface)
+            .border_t_1()
+            .border_color(PAPER.rule)
+            .child(textAction(selCount > 0 ? `${s.modeSend} (${selCount})` : s.modeSend, "bar-mode-send", (_ev, c2) => {
+              this.chatMode = "send";
+              this.syncInputPlaceholder();
+              c2.notify();
+            }, { active: this.chatMode === "send" }))
+            .child(textAction(s.modeAsk, "bar-mode-ask", (_ev, c2) => {
+              this.chatMode = "ask";
+              this.syncInputPlaceholder();
+              c2.notify();
+            }, { active: this.chatMode === "ask" }))
+            .when(this.chatMode === "ask", (e2) =>
+              e2.child(
+                textAction(this.powerMode ? `☑ ${s.powerMode}` : `☐ ${s.powerMode}`, "bar-power-toggle", (_ev, c2) => {
+                  this.powerMode = !this.powerMode;
+                  this.syncInputPlaceholder();
+                  c2.notify();
+                }, { active: this.powerMode, tooltip: s.powerTip })
+              )
+            )
+            .child(
+              Input.new(this.inputState)
+                .flex_1()
+                .h(30)
+                .px(9)
+                .rounded(4)
+                .border_1()
+                .border_color(this.chatMode === "ask" && this.powerMode ? PAPER.accent : PAPER.ruleStrong)
+                .bg(PAPER.surfaceHigh)
+                .text_size(12.5)
+                .text_color(PAPER.ink)
+            )
+            .when(this.chatMode === "send", (e2) =>
+              e2.child(textAction(s.copyBtn, "btn-copy-prompt", (_ev, c2) => {
+                const msg = composeSelectedActionsPrompt(this.artifact, this.selectedActions, this.inputState.value(), this.lang);
+                if (!msg.trim()) return;
+                c2.write_to_clipboard(msg);
+                notify({ title: s.copiedToast, body: msg.slice(0, 80), level: "success" });
+              }))
+            )
+            .child(
+              textAction(
+                this.chatMode === "send" ? s.sendBtn : (this.chatBusy ? "…" : s.askBtn),
+                "btn-submit-bar",
+                (_ev, c2) => this.handlePrimarySubmit(c2),
+                { primary: true }
+              )
+            )
+        )
+      );
+  }
+}
