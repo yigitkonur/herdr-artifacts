@@ -263,13 +263,6 @@ export default class ArtifactPane extends View {
 
   isStale() {
     if (!this.artifact) return false;
-    if (this.terminalAddr) {
-      const liveTerm = terminals().find((x) => x.address === this.terminalAddr);
-      if (liveTerm && liveTerm.status === "working") {
-        const createdMs = Date.parse(this.artifact.created_at || "") || 0;
-        if (createdMs && Date.now() - createdMs > 15000) return true;
-      }
-    }
     const hubState = shared("artifacts") ?? {};
     return Boolean(hubState.byId?.[this.artifact.id]?.stale);
   }

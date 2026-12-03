@@ -22,6 +22,7 @@ export default class ArtifactHub extends View {
     this.ready = false;
     this.byId = {};
     this.order = []; // newest first artifact IDs
+    this.lastSavedText = null;
     this.seenLabel = new Map(); // terminalAddr -> manifestPath already ingested
     this.inFlight = new Set();
     this.historyOverlayId = null;
@@ -36,7 +37,8 @@ export default class ArtifactHub extends View {
     // 1. Load saved persistent index
     try {
       const txt = await readTextFile(INDEX_FILE());
-      if (txt) {
+      if (txt !== null) {
+        this.lastSavedText = txt;
         const parsed = JSON.parse(txt);
         if (parsed && typeof parsed.byId === "object") {
           this.byId = parsed.byId;
@@ -100,7 +102,10 @@ export default class ArtifactHub extends View {
   async persist() {
     try {
       await exec("mkdir", ["-p", `${appHome()}/data`]);
-      await writeTextFile(INDEX_FILE(), JSON.stringify({ byId: this.byId, order: this.order }, null, 2), null);
+      const nextText = JSON.stringify({ byId: this.byId, order: this.order }, null, 2);
+      const cur = await readTextFile(INDEX_FILE()).catch(() => null);
+      await writeTextFile(INDEX_FILE(), nextText, cur);
+      this.lastSavedText = nextText;
     } catch {}
   }
 
@@ -252,6 +257,8 @@ export default class ArtifactHub extends View {
         tab: tabId,
         tab_name: ag?.tab_name || "",
         main_merged: art.git?.main_merged ?? null,
+        created_turn: typeof term.turn === "number" ? term.turn : null,
+        seen_idle: false,
         read_at: prev?.read_at || null,
         acked_at: prev?.acked_at || null,
         archived: prev?.archived || false,
@@ -340,11 +347,12 @@ export default class ArtifactHub extends View {
           this.seenLabel.set(addr, path);
           this.ingestTerminalArtifact(term, path, cx);
         }
-        // Staleness check: if terminal starts working again >15s after its latest artifact was created
+        // Staleness check: only mark stale when terminal starts a NEW working turn after going idle/done
         for (const entry of Object.values(this.byId)) {
           if (entry.terminal !== addr || entry.archived || entry.stale) continue;
-          const createdMs = Date.parse(entry.created_at || "") || 0;
-          if (term.status === "working" && createdMs && Date.now() - createdMs > 15000) {
+          if (term.status !== "working") {
+            entry.seen_idle = true;
+          } else if (entry.seen_idle || (entry.created_turn != null && typeof term.turn === "number" && term.turn > entry.created_turn)) {
             entry.stale = true;
             staleChanged = true;
           }
