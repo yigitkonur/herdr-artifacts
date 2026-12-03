@@ -91,6 +91,8 @@ export default class ArtifactPane extends View {
     this.on = p.on || null;
     this.terminalAddr = p.terminal || null;
     this.paneHeight = 760;
+    this.paneWidth = 640;
+    this._loadSeq = 0;
 
     this.loading = true;
     this.error = null;
@@ -123,7 +125,9 @@ export default class ArtifactPane extends View {
     this.lastReloadSeq = 0;
 
     this.inputState = InputState.new({ placeholder: tr("tr").sendPlaceholder });
-    this.inputState.on("submit", (_e, c2) => this.handlePrimarySubmit(c2));
+    this.inputState.on("submit", (_e, c2) => {
+      c2.spawn(async (acx) => this.handlePrimarySubmit(acx));
+    });
     this.inputFocused = false;
     this.inputState.on("focus", () => { this.inputFocused = true; });
     this.inputState.on("blur", () => { this.inputFocused = false; });
@@ -131,7 +135,43 @@ export default class ArtifactPane extends View {
     this.reviseInput = InputState.new({ placeholder: "Taslağı düzenle veya yeniden yazım notu ver…" });
 
     if (!checking()) {
-      this.loadManifest(this.manifestPath, cx);
+      cx.spawn(async (acx) => {
+        await this.loadManifest(this.manifestPath, acx);
+      });
+      cx.timer.every(300, (acx) => {
+        this.checkReload(acx);
+      });
+    }
+  }
+
+  checkReload(cx) {
+    const rel = shared("artifacts.reload");
+    if (rel?.seq && rel.seq > this.lastReloadSeq) {
+      const myTab = this.findOwnTabAndPane().myPane?.tab;
+      if (myTab && rel.tab === myTab && rel.manifest && rel.manifest !== this.manifestPath) {
+        this.lastReloadSeq = rel.seq;
+        this.on = rel.on || null;
+        if (rel.terminal) this.terminalAddr = rel.terminal;
+        cx.spawn(async (acx) => {
+          await this.loadManifest(rel.manifest, acx);
+        });
+        return;
+      }
+    }
+    // Auto-recover if opened without explicit manifest prop: pick latest artifact for our tab
+    if (!this.manifestPath && !this.loading) {
+      const myTab = this.findOwnTabAndPane().myPane?.tab;
+      const hub = shared("artifacts");
+      if (myTab && hub?.order) {
+        const match = hub.order.map((id) => hub.byId?.[id]).find((e) => e && e.tab === myTab && e.manifest);
+        if (match) {
+          this.on = match.machine || null;
+          if (match.terminal) this.terminalAddr = match.terminal;
+          cx.spawn(async (acx) => {
+            await this.loadManifest(match.manifest, acx);
+          });
+        }
+      }
     }
   }
 
@@ -157,6 +197,7 @@ export default class ArtifactPane extends View {
   }
 
   async loadManifest(manifestPath, cx) {
+    const seq = ++this._loadSeq;
     if (!manifestPath) {
       this.loading = false;
       this.error = tr(this.lang).noArtifact;
@@ -179,7 +220,8 @@ export default class ArtifactPane extends View {
     cx.notify();
 
     try {
-      const rawText = await readTextFile(manifestPath, { on: this.on });
+      const rawText = await (this.on ? readTextFile(manifestPath, { on: this.on }) : readTextFile(manifestPath));
+      if (seq !== this._loadSeq) return;
       if (!rawText) throw new Error(`Dosya okunamadı: ${manifestPath}`);
       const parsed = JSON.parse(rawText);
       this.artifact = parsed;
@@ -192,21 +234,23 @@ export default class ArtifactPane extends View {
       this.loading = false;
       this.syncInputPlaceholder();
       cx.notify();
-      await this.preloadAllMedia(cx);
+      await this.preloadAllMedia(cx, seq);
     } catch (err) {
+      if (seq !== this._loadSeq) return;
       this.error = String(err?.message || err);
       this.loading = false;
       cx.notify();
     }
   }
 
-  async preloadAllMedia(cx) {
+  async preloadAllMedia(cx, seq) {
     const refs = collectMediaRefs(this.artifact);
     if (refs.length === 0) return;
     const cacheKey = SAFE_KEY(`${this.on || "local"}-${this.artifact?.id || this.manifestPath}`);
     const relDir = `data/artifact-cache/${cacheKey}`;
     const absDir = `${appHome()}/${relDir}`;
     await exec("mkdir", ["-p", absDir]);
+    if (seq !== this._loadSeq) return;
 
     if (!this.on) {
       const script = `
@@ -224,6 +268,7 @@ export default class ArtifactPane extends View {
         name: `${String(i + 1).padStart(3, "0")}-${SAFE_KEY(r.split("/").pop())}`
       }));
       await exec("sh", ["-c", script, "art-cp", absDir, ...pairs.map((p) => `${p.src}|${p.name}`)]);
+      if (seq !== this._loadSeq) return;
       for (const p of pairs) this.mediaMap.set(p.r, `${relDir}/${p.name}`);
       cx.notify();
       return;
@@ -231,6 +276,7 @@ export default class ArtifactPane extends View {
 
     const batchSize = 4;
     for (let i = 0; i < refs.length; i += batchSize) {
+      if (seq !== this._loadSeq) return;
       const slice = refs.slice(i, i + batchSize);
       await Promise.all(
         slice.map(async (r, offset) => {
@@ -241,11 +287,11 @@ export default class ArtifactPane extends View {
           const b64 = await exec("sh", ["-c", 'base64 < "$1" | tr -d "\\n"', "art-b64", src], { on: this.on });
           if (b64.code === 0 && b64.stdout) {
             await exec("sh", ["-c", 'printf "%s" "$1" | base64 -d > "$2"', "art-dec", b64.stdout, targetAbs]);
-            this.mediaMap.set(r, `${relDir}/${name}`);
+            if (seq === this._loadSeq) this.mediaMap.set(r, `${relDir}/${name}`);
           }
         })
       );
-      cx.notify();
+      if (seq === this._loadSeq) cx.notify();
     }
   }
 
@@ -256,7 +302,9 @@ export default class ArtifactPane extends View {
       ? s.sendPlaceholder
       : (this.powerMode ? s.powerPlaceholder : s.askPlaceholder);
     this.inputState = InputState.new({ placeholder: ph, value: curVal });
-    this.inputState.on("submit", (_e, c2) => this.handlePrimarySubmit(c2));
+    this.inputState.on("submit", (_e, c2) => {
+      c2.spawn(async (acx) => this.handlePrimarySubmit(acx));
+    });
     this.inputState.on("focus", () => { this.inputFocused = true; });
     this.inputState.on("blur", () => { this.inputFocused = false; });
   }
@@ -603,7 +651,7 @@ export default class ArtifactPane extends View {
                         e3.child(
                           h_flex()
                             .gap(8)
-                            .child(textAction(s.approveSend, `prop-ok-${m.id}`, (_ev, c2) => this.approveProposal(m, c2), { primary: true }))
+                            .child(textAction(s.approveSend, `prop-ok-${m.id}`, (_ev, c2) => { c2.spawn(async (acx) => this.approveProposal(m, acx)); }, { primary: true }))
                             .when(!editing, (e4) =>
                               e4.child(textAction(s.reviseEdit, `prop-ed-${m.id}`, (_ev, c2) => {
                                 this.editingProposalId = m.id;
@@ -616,7 +664,8 @@ export default class ArtifactPane extends View {
                               e4.child(textAction(s.reviseWithAi, `prop-ai-${m.id}`, (_ev, c2) => {
                                 const note = this.reviseInput.value().trim();
                                 this.editingProposalId = null;
-                                if (note) this.runAskTurn(`Önceki taslağı şu şekilde revize et: ${note}`, c2);
+                                if (note) c2.spawn(async (acx) => this.runAskTurn(`Önceki taslağı şu şekilde revize et: ${note}`, acx));
+                                else c2.notify();
                               }, { active: true }))
                             )
                             .child(textAction(s.cancel, `prop-no-${m.id}`, (_ev, c2) => {
@@ -660,9 +709,10 @@ export default class ArtifactPane extends View {
     });
     const gapHints = gaps.slice(0, 2).map((g) => {
       const idx = g.indexOf(":");
-      return idx > 1 && idx <= 24 ? g.slice(0, idx) : g.split(/\s+/).slice(0, 3).join(" ");
+      const raw = idx > 1 && idx <= 20 ? g.slice(0, idx) : g.split(/\s+/).slice(0, 2).join(" ");
+      return raw.length > 18 ? raw.slice(0, 17) + "…" : raw;
     });
-    return { proofTotal, proofPass, gapCount: gaps.length, gapHints, proofSlideIdx, nextSlideIdx, nextRecCount };
+    return { proofTotal, proofPass, gapCount: gaps.length, gapHints, gapTooltip: gaps.join(" • "), proofSlideIdx, nextSlideIdx, nextRecCount };
   }
 
   orderBlocksForDigest(slide) {
@@ -692,29 +742,18 @@ export default class ArtifactPane extends View {
   }
 
   shortSlideLabel(label) {
-    const s = String(label || "");
-    if (s.length <= 13) return s;
+    const s = String(label || "").trim();
+    if (s.length <= 11) return s;
     if (s.startsWith("Görsel tur")) return s.replace("Görsel tur", "Tur");
     if (s.startsWith("Kanıt")) return "Kanıt";
     if (s.startsWith("Sonraki")) return "Sonraki";
-    return s.slice(0, 12) + "…";
+    if (s.includes("Önce") && s.includes("Sonra")) return "Önce/Sonra";
+    const firstWord = s.split(/\s+/)[0];
+    return firstWord && firstWord.length <= 11 ? firstWord : s.slice(0, 10) + "…";
   }
 
   render(cx) {
     if (this.isLightbox) return this.renderLightbox(cx);
-    // Hot-update in place if artifact-hub publishes a newer revision (v2/v3) for our tab
-    if (!checking()) {
-      const rel = shared("artifacts.reload");
-      if (rel?.seq && rel.seq > this.lastReloadSeq) {
-        const myTab = this.findOwnTabAndPane().myPane?.tab;
-        if (myTab && rel.tab === myTab && rel.manifest && rel.manifest !== this.manifestPath) {
-          this.lastReloadSeq = rel.seq;
-          this.on = rel.on || null;
-          if (rel.terminal) this.terminalAddr = rel.terminal;
-          this.loadManifest(rel.manifest, cx);
-        }
-      }
-    }
     const s = tr(this.lang);
     const art = this.artifact;
     const slides = this.slides;
@@ -722,6 +761,7 @@ export default class ArtifactPane extends View {
     const history = Array.isArray(art?.history) ? art.history : [];
     const stale = this.isStale();
     const selCount = this.selectedActions.size;
+    const narrowPane = (this.paneWidth || 640) < 500;
     const statusText = (s.statusLabel && s.statusLabel[art?.status]) || art?.status || "Tamamlandı";
     const statusColor = semanticInk(art?.status || "TAMAMLANDI");
 
@@ -730,8 +770,12 @@ export default class ArtifactPane extends View {
       .size_full()
       .track_focus(this.handle)
       .on_size_change((size, c2) => {
-        if (size && Math.abs(size.height - this.paneHeight) > 8) {
+        if (!size) return;
+        const hDiff = Math.abs(size.height - this.paneHeight) > 8;
+        const wDiff = Math.abs(size.width - this.paneWidth) > 12;
+        if (hDiff || wDiff) {
           this.paneHeight = size.height;
+          this.paneWidth = size.width;
           c2.notify();
         }
       })
@@ -795,7 +839,7 @@ export default class ArtifactPane extends View {
                   this.verticalMode = !this.verticalMode;
                   c2.notify();
                 }, { active: this.verticalMode }))
-                .child(textAction(s.browser, "btn-browser", () => this.openInBrowser()))
+                .child(textAction(s.browser, "btn-browser", (_ev, c2) => { c2.spawn(async () => this.openInBrowser()); }))
                 .child(textAction(this.sharing ? "…" : (this.shareUrl ? "Link hazır" : s.share), "btn-share", (_ev, c2) => {
                   this.shareMenuOpen = !this.shareMenuOpen;
                   c2.notify();
@@ -815,8 +859,8 @@ export default class ArtifactPane extends View {
                   .border_b_1()
                   .border_color(PAPER.rule)
                   .child(div().text_size(12).text_color(PAPER.stone).child("Paylaşım süresi:"))
-                  .child(textAction("30 gün (varsayılan)", "sh-ttl-30d", (_ev, c2) => this.shareArtifact("30d", c2), { primary: true }))
-                  .child(textAction("Kalıcı", "sh-ttl-perm", (_ev, c2) => this.shareArtifact("permanent", c2), { active: true }))
+                  .child(textAction("30 gün (varsayılan)", "sh-ttl-30d", (_ev, c2) => { c2.spawn(async (acx) => this.shareArtifact("30d", acx)); }, { primary: true }))
+                  .child(textAction("Kalıcı", "sh-ttl-perm", (_ev, c2) => { c2.spawn(async (acx) => this.shareArtifact("permanent", acx)); }, { active: true }))
                   .when(Boolean(this.shareUrl), (e3) =>
                     e3.child(textAction("Mevcut linki kopyala", "sh-copy-cur", (_ev, c2) => {
                       c2.write_to_clipboard(this.shareUrl);
@@ -849,7 +893,7 @@ export default class ArtifactPane extends View {
                         .cursor_pointer()
                         .when(h.path === this.manifestPath, (e3) => e3.bg(PAPER.surfaceHigh))
                         .hover((st) => st.bg(PAPER.hover))
-                        .on_click((_ev, c2) => this.loadManifest(h.path, c2))
+                        .on_click((_ev, c2) => { c2.spawn(async (acx) => this.loadManifest(h.path, acx)); })
                         .child(div().font_semibold().text_size(12).text_color(PAPER.accent).child(`v${h.version}`))
                         .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(PAPER.ink).child(String(h.title || "")))
                         .child(div().text_size(11.5).text_color(PAPER.stone).child(formatAge(h.created_at, this.lang)))
@@ -871,9 +915,9 @@ export default class ArtifactPane extends View {
                 .flex_1()
                 .min_h(0)
                 .overflow_y_scrollbar()
-                .px(28)
-                .py(22)
-                .gap(18)
+                .px(26)
+                .py(16)
+                .gap(14)
                 .children(
                   (this.verticalMode ? slides : activeSlide ? [activeSlide] : []).map((slide, localIdx) => {
                     const realIdx = this.verticalMode ? localIdx : this.cardIndex;
@@ -881,48 +925,50 @@ export default class ArtifactPane extends View {
                     const cue = slide.isCover ? this.summarizeTrustAndCues() : null;
                     return v_flex()
                       .w_full()
-                      .gap(16)
+                      .gap(13)
                       .when(slide.isCover, (e2) =>
                         e2.child(
                           v_flex()
                             .w_full()
-                            .gap(9)
-                            .child(div().font_family(SERIF).text_size(27).font_bold().text_color(PAPER.ink).child(String(art.title || "")))
-                            .child(div().text_size(14.5).text_color(PAPER.inkSoft).child(String(art.bluf || "")))
+                            .gap(7)
+                            .child(div().font_family(SERIF).text_size(26).font_bold().text_color(PAPER.ink).child(String(art.title || "")))
+                            .child(div().text_size(14).text_color(PAPER.inkSoft).child(String(art.bluf || "")))
                             .when(Boolean(art.git), (e3) => e3.child(div().pt(1).child(renderQuietGitLine(art.git, this.lang))))
                         )
                       )
                       .children(orderedBlocks.map((b, bIdx) => renderBlock(b, `s${realIdx}-b${bIdx}`, this, cx, { hideHeadline: slide.isCover })).filter(Boolean))
-                      // Slide 1 Trust & Human Action Cue (surfaces unverified gaps right on Slide 1!)
+                      // Slide 1 Trust & Human Action Cue (compact 2-row summary that stays 100% above the fold!)
                       .when(slide.isCover && Boolean(cue) && (cue.proofTotal > 0 || cue.gapCount > 0), (e2) =>
                         e2.child(
                           v_flex()
                             .w_full()
-                            .mt(4)
+                            .mt(2)
                             .pl(12)
                             .pr(10)
-                            .py(9)
+                            .py(8)
                             .rounded(4)
                             .border_l_2()
                             .border_color(cue.gapCount > 0 ? PAPER.warn : PAPER.ok)
                             .bg(cue.gapCount > 0 ? PAPER.warnTint : PAPER.okTint)
-                            .gap(4)
+                            .gap(3)
+                            .when(Boolean(cue.gapTooltip), (e3) => e3.tooltip(cue.gapTooltip))
                             .child(
                               h_flex()
                                 .w_full()
-                                .flex_wrap()
                                 .items_center()
                                 .justify_between()
                                 .gap(8)
                                 .child(
                                   h_flex()
-                                    .gap(10)
+                                    .flex_1()
+                                    .min_w(0)
+                                    .gap(9)
                                     .items_center()
                                     .when(cue.proofTotal > 0, (e3) =>
-                                      e3.child(div().text_size(12.5).font_semibold().text_color(PAPER.ok).child(`✓ ${cue.proofPass}/${cue.proofTotal} kanıtlandı`))
+                                      e3.child(div().flex_none().text_size(12).font_semibold().text_color(PAPER.ok).child(`✓ ${cue.proofPass}/${cue.proofTotal} kanıtlandı`))
                                     )
                                     .when(cue.gapCount > 0, (e3) =>
-                                      e3.child(div().text_size(12.5).font_semibold().text_color(PAPER.warn).child(`⚠ ${cue.gapCount} açık nokta${cue.gapHints.length ? ` (${cue.gapHints.join(", ")})` : ""}`))
+                                      e3.child(div().flex_1().min_w(0).truncate().text_size(12).font_semibold().text_color(PAPER.warn).child(`⚠ ${cue.gapCount} açık nokta${cue.gapHints.length ? ` (${cue.gapHints.join(", ")})` : ""}`))
                                     )
                                 )
                                 .when(cue.proofSlideIdx > 0, (e3) =>
@@ -932,14 +978,15 @@ export default class ArtifactPane extends View {
                             .child(
                               h_flex()
                                 .w_full()
+                                .gap(8)
                                 .items_center()
                                 .justify_between()
                                 .child(
-                                  div().text_size(12).text_color(PAPER.inkSoft).child(
+                                  div().flex_1().min_w(0).truncate().text_size(12).text_color(PAPER.inkSoft).child(
                                     art.status === "KARAR HAZIR"
                                       ? "Senden beklenen: önerilen yönü incele ve karar ver."
                                       : (cue.nextSlideIdx > 0 && cue.nextRecCount > 0
-                                          ? `Senden beklenen: inceleyip Bitir de — istersen son kartta ${cue.nextRecCount} önerilen takip adımı var.`
+                                          ? `İncele ve uygunsa Bitir de · son kartta ${cue.nextRecCount} önerilen adım var.`
                                           : "Senden beklenen: incele ve uygunsa Bitir de.")
                                   )
                                 )
@@ -975,22 +1022,24 @@ export default class ArtifactPane extends View {
                 : div().w(72)
             )
             .child(
-              h_flex()
-                .gap(10)
-                .items_center()
-                .children(
-                  slides.map((sl, idx) =>
-                    div()
-                      .id(`story-nav-${idx}`)
-                      .cursor_pointer()
-                      .text_size(11.5)
-                      .when(idx === this.cardIndex, (e2) => e2.font_semibold().text_color(PAPER.ink))
-                      .when(idx !== this.cardIndex, (e2) => e2.text_color(PAPER.faint).hover((st) => st.text_color(PAPER.inkSoft)))
-                      .on_click((_ev, c2) => { this.cardIndex = idx; this.handle.focus(); c2.notify(); })
-                      .child(this.shortSlideLabel(sl.label))
-                      .tooltip(`${idx + 1}. ${sl.label}`)
-                  )
-                )
+              narrowPane
+                ? div().text_size(11.5).font_medium().text_color(PAPER.stone).child(`${this.cardIndex + 1} / ${slides.length}`)
+                : h_flex()
+                    .gap(10)
+                    .items_center()
+                    .children(
+                      slides.map((sl, idx) =>
+                        div()
+                          .id(`story-nav-${idx}`)
+                          .cursor_pointer()
+                          .text_size(11.5)
+                          .when(idx === this.cardIndex, (e2) => e2.font_semibold().text_color(PAPER.ink))
+                          .when(idx !== this.cardIndex, (e2) => e2.text_color(PAPER.faint).hover((st) => st.text_color(PAPER.inkSoft)))
+                          .on_click((_ev, c2) => { this.cardIndex = idx; this.handle.focus(); c2.notify(); })
+                          .child(this.shortSlideLabel(sl.label))
+                          .tooltip(`${idx + 1}. ${sl.label}`)
+                      )
+                    )
             )
             .child(
               this.cardIndex < slides.length - 1
@@ -1003,12 +1052,13 @@ export default class ArtifactPane extends View {
       // 4. EXPANDABLE CHAT DRAWER
       .when(this.chatMessages.length > 0 || this.chatBusy, (el) => el.child(this.renderChatDrawer(cx)))
 
-      // 5. CALM SINGLE-ROW BOTTOM DOCK (zero duplicate button labels!)
+      // 5. CALM BOTTOM DOCK (responsive wrap on narrow split panes so input never crushes!)
       .when(Boolean(art) && !this.loading, (el) =>
         el.child(
           h_flex()
             .w_full()
             .flex_none()
+            .flex_wrap()
             .px(14)
             .py(8)
             .gap(6)
@@ -1038,6 +1088,7 @@ export default class ArtifactPane extends View {
             .child(
               Input.new(this.inputState)
                 .flex_1()
+                .min_w(140)
                 .h(30)
                 .px(9)
                 .rounded(4)
@@ -1059,7 +1110,7 @@ export default class ArtifactPane extends View {
               textAction(
                 this.chatMode === "send" ? s.sendBtn : (this.chatBusy ? "…" : s.askBtn),
                 "btn-submit-bar",
-                (_ev, c2) => this.handlePrimarySubmit(c2),
+                (_ev, c2) => { c2.spawn(async (acx) => this.handlePrimarySubmit(acx)); },
                 { primary: true }
               )
             )

@@ -1,11 +1,12 @@
 // 0px background controller for Herdr Artifacts.
 // Watches `terminals()` for `herdr.artifact` labels (local, monster, zeogen),
 // persists full history/read/archived state to data/artifact-index.json + shared("artifacts"),
-// detects staleness, and silently splits/updates `artifact-pane` without stealing focus.
+// detects turn-aware staleness, and silently splits/updates `artifact-pane` without stealing focus.
+// Pure render(): all async & polling work runs inside GPUI AsyncContext (`cx.spawn` / `cx.timer`).
 
 import { View, div } from "gpui-kit";
 import {
-  agents, appHome, checking, closeOverlay, exec, focused, home, nextCommand,
+  agents, appHome, checking, closeOverlay, exec, home, nextCommand,
   notify, openOverlay, panes, readTextFile, run, setShared, shared,
   terminals, writeTextFile
 } from "herdr";
@@ -21,24 +22,28 @@ export default class ArtifactHub extends View {
   init(_props, cx) {
     this.ready = false;
     this.byId = {};
-    this.order = []; // newest first artifact IDs
-    this.lastSavedText = null;
-    this.seenLabel = new Map(); // terminalAddr -> manifestPath already ingested
+    this.order = [];
+    this.seenLabel = new Map();
     this.inFlight = new Set();
-    this.historyOverlayId = null;
     this.lastActionSeq = 0;
+    this.persistQueue = Promise.resolve();
 
     if (checking()) return;
-    this.bootstrap(cx);
-    this.listenCommands(cx);
+    cx.spawn(async (acx) => {
+      await this.bootstrap(acx);
+    });
+    cx.spawn(async (acx) => {
+      await this.listenCommands(acx);
+    });
+    cx.timer.every(350, (acx) => {
+      if (this.ready) this.tick(acx);
+    });
   }
 
   async bootstrap(cx) {
-    // 1. Load saved persistent index
     try {
       const txt = await readTextFile(INDEX_FILE());
       if (txt !== null) {
-        this.lastSavedText = txt;
         const parsed = JSON.parse(txt);
         if (parsed && typeof parsed.byId === "object") {
           this.byId = parsed.byId;
@@ -47,11 +52,10 @@ export default class ArtifactHub extends View {
       }
     } catch {}
 
-    // 2. Also discover any artifacts already on local ~/.herdr-artifacts/ not yet indexed
     await this.scanLocalStore();
     this.ready = true;
     this.publishShared();
-    cx.notify();
+    this.tick(cx);
   }
 
   async scanLocalStore() {
@@ -61,6 +65,7 @@ export default class ArtifactHub extends View {
     try {
       const list = JSON.parse(res.stdout);
       if (!Array.isArray(list)) return;
+      let changed = false;
       for (const item of list) {
         if (!item?.id || this.byId[item.id]) continue;
         this.byId[item.id] = {
@@ -74,20 +79,26 @@ export default class ArtifactHub extends View {
           manifest: item.manifest,
           machine: null,
           terminal: null,
+          space: null,
           space_name: item.project || "",
           tab_name: "",
           tab: null,
           main_merged: null,
-          read_at: Date.now(), // pre-existing disk items start as read so we don't spam unread bar
+          created_turn: null,
+          seen_idle: false,
+          read_at: Date.now(),
           acked_at: null,
           archived: false,
           stale: false,
           share_url: null
         };
         if (!this.order.includes(item.id)) this.order.push(item.id);
+        changed = true;
       }
-      this.sortOrder();
-      await this.persist();
+      if (changed) {
+        this.sortOrder();
+        await this.persist();
+      }
     } catch {}
   }
 
@@ -99,18 +110,21 @@ export default class ArtifactHub extends View {
     });
   }
 
-  async persist() {
-    try {
-      await exec("mkdir", ["-p", `${appHome()}/data`]);
-      const nextText = JSON.stringify({ byId: this.byId, order: this.order }, null, 2);
-      const cur = await readTextFile(INDEX_FILE()).catch(() => null);
-      await writeTextFile(INDEX_FILE(), nextText, cur);
-      this.lastSavedText = nextText;
-    } catch {}
+  persist() {
+    this.persistQueue = this.persistQueue.then(async () => {
+      try {
+        await exec("mkdir", ["-p", `${appHome()}/data`]);
+        const nextText = JSON.stringify({ byId: this.byId, order: this.order }, null, 2);
+        const cur = await readTextFile(INDEX_FILE()).catch(() => null);
+        if (cur !== nextText) {
+          await writeTextFile(INDEX_FILE(), nextText, cur);
+        }
+      } catch {}
+    });
+    return this.persistQueue;
   }
 
   publishShared() {
-    // Sync read/acked mutations that artifact-pane or sidebar may have written directly
     const curShared = shared("artifacts");
     if (curShared?.byId) {
       for (const [id, remote] of Object.entries(curShared.byId)) {
@@ -162,8 +176,8 @@ export default class ArtifactHub extends View {
     const id = openOverlay({
       mod: "artifact-history",
       kind: "dialog",
-      width: 620,
-      height: 520
+      width: 680,
+      height: 540
     });
     setShared("artifacts.historyOverlay", id);
   }
@@ -172,14 +186,14 @@ export default class ArtifactHub extends View {
     const entry = this.byId[id];
     if (!entry?.manifest) return;
 
-    // 1. If its original tab still exists, switch to it & open/reload artifact-pane right beside its terminal
     const allPanes = panes();
     const origTermPane = entry.terminal
       ? allPanes.find((p) => p.terminal === entry.terminal)
       : (entry.tab ? allPanes.find((p) => p.tab === entry.tab && p.terminal) : null);
 
     if (origTermPane) {
-      run("tab.select", { id: origTermPane.tab });
+      // pane.focus switches both space and tab cleanly across local/remote machines!
+      run("pane.focus", { pane: origTermPane.pane });
       const existingArtPane = allPanes.find((p) => p.tab === origTermPane.tab && p.mod === "artifact-pane");
       if (existingArtPane) {
         setShared("artifacts.reload", {
@@ -204,7 +218,20 @@ export default class ArtifactHub extends View {
       return;
     }
 
-    // 2. Otherwise open cleanly in a dedicated tab
+    // Fallback when original terminal no longer exists: reuse existing tab if already open
+    const existingTabPane = entry.tab ? allPanes.find((p) => p.tab === entry.tab && p.mod === "artifact-pane") : null;
+    if (existingTabPane) {
+      run("pane.focus", { pane: existingTabPane.pane });
+      setShared("artifacts.reload", {
+        tab: existingTabPane.tab,
+        manifest: entry.manifest,
+        on: entry.machine || null,
+        terminal: entry.terminal || null,
+        seq: Date.now()
+      });
+      return;
+    }
+
     run("tab.new", {
       name: entry.title ? entry.title.slice(0, 26) : "Artifact",
       mod: "artifact-pane",
@@ -224,7 +251,7 @@ export default class ArtifactHub extends View {
 
     try {
       const on = machineOf(addr);
-      const raw = await readTextFile(manifestPath, { on });
+      const raw = await (on ? readTextFile(manifestPath, { on }) : readTextFile(manifestPath));
       if (!raw) return;
       const art = JSON.parse(raw);
       const id = art.id || `${addr}-${Date.now()}`;
@@ -321,45 +348,44 @@ export default class ArtifactHub extends View {
           entry.archived = true;
           if (entry.tab) run("tab.settle", { tab: entry.tab });
         }
-        // Close open artifact pane in that tab if present
         if (entry.tab) {
           const ap = panes().find((p) => p.tab === entry.tab && p.mod === "artifact-pane");
           if (ap) run("pane.close", { pane: ap.pane });
         }
-        this.persist();
+        cx.spawn(async () => { await this.persist(); });
         this.publishShared();
       }
     }
   }
 
-  render(cx) {
-    if (!checking() && this.ready) {
-      // 1. Handle intents from sidebar / history drawer
-      this.handleActionIntents(cx);
+  tick(cx) {
+    this.handleActionIntents(cx);
 
-      // 2. Watch all terminals (local + monster + zeogen) for herdr.artifact labels & staleness
-      let staleChanged = false;
-      const terms = terminals();
-      for (const term of terms) {
-        const addr = term.address;
-        const path = term.labels?.["herdr.artifact"];
-        if (path && this.seenLabel.get(addr) !== path) {
-          this.seenLabel.set(addr, path);
-          this.ingestTerminalArtifact(term, path, cx);
-        }
-        // Staleness check: only mark stale when terminal starts a NEW working turn after going idle/done
-        for (const entry of Object.values(this.byId)) {
-          if (entry.terminal !== addr || entry.archived || entry.stale) continue;
-          if (term.status !== "working") {
-            entry.seen_idle = true;
-          } else if (entry.seen_idle || (entry.created_turn != null && typeof term.turn === "number" && term.turn > entry.created_turn)) {
-            entry.stale = true;
-            staleChanged = true;
-          }
+    let staleChanged = false;
+    const terms = terminals();
+    for (const term of terms) {
+      const addr = term.address;
+      const path = term.labels?.["herdr.artifact"];
+      if (path && this.seenLabel.get(addr) !== path) {
+        this.seenLabel.set(addr, path);
+        cx.spawn(async (acx) => {
+          await this.ingestTerminalArtifact(term, path, acx);
+        });
+      }
+      for (const entry of Object.values(this.byId)) {
+        if (entry.terminal !== addr || entry.archived || entry.stale) continue;
+        if (term.status !== "working") {
+          entry.seen_idle = true;
+        } else if (entry.seen_idle || (entry.created_turn != null && typeof term.turn === "number" && term.turn > entry.created_turn)) {
+          entry.stale = true;
+          staleChanged = true;
         }
       }
-      if (staleChanged) this.publishShared();
     }
+    if (staleChanged) this.publishShared();
+  }
+
+  render() {
     return div().size(0);
   }
 }

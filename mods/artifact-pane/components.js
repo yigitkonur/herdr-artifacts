@@ -73,10 +73,11 @@ export function textAction(label, id, onClick, opts = {}) {
 function slideHeading(title, rightNode = null) {
   return h_flex()
     .w_full()
+    .flex_wrap()
     .items_baseline()
     .justify_between()
-    .gap(12)
-    .child(div().font_family(SERIF).text_size(21).font_bold().text_color(PAPER.ink).child(String(title)))
+    .gap(10)
+    .child(div().flex_1().min_w(140).font_family(SERIF).text_size(21).font_bold().text_color(PAPER.ink).child(String(title)))
     .when(Boolean(rightNode), (el) => el.child(rightNode));
 }
 
@@ -187,14 +188,14 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
         .when(Array.isArray(block.bullets) && block.bullets.length > 0, (el) =>
           el.child(
             v_flex()
-              .gap(8)
+              .gap(6)
               .children(
                 block.bullets.slice(0, 4).map((line) =>
                   h_flex()
                     .gap(9)
                     .items_start()
                     .child(div().mt(1).text_size(12).text_color(PAPER.accent).child("—"))
-                    .child(boldLeadText(line, PAPER.inkSoft, 13.5))
+                    .child(boldLeadText(line, PAPER.inkSoft, 13))
                 )
               )
           )
@@ -204,14 +205,14 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
       const items = block.items || [];
       return v_flex()
         .w_full()
-        .gap(10)
+        .gap(8)
         .child(hairline())
         .child(
           h_flex()
             .w_full()
             .flex_wrap()
-            .gap(22)
-            .py(4)
+            .gap(20)
+            .py(2)
             .children(
               items.map((k) =>
                 v_flex()
@@ -585,22 +586,25 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
 
       const baMode = view.baMode[keyPrefix] || "both"; // "both" | "flip" | "before" | "after"
       const flipAfter = Boolean(view.baFlip[keyPrefix]);
+      const stackedPair = (view.paneWidth || 640) < 520;
       const singleH = Math.max(220, Math.min(350, Math.round((view.paneHeight || 760) - 310)));
-      const pairH = Math.max(175, Math.min(225, Math.round((view.paneHeight || 760) - 430)));
+      const pairH = stackedPair
+        ? Math.max(150, Math.min(200, Math.round(((view.paneHeight || 760) - 390) / 2)))
+        : Math.max(175, Math.min(225, Math.round((view.paneHeight || 760) - 430)));
       const notes = Array.isArray(block.notes) ? block.notes.filter(Boolean) : [];
 
       const framedImg = (label, tone, rel, caption, hPx, lbIdx, cid, extraHover = null) =>
         v_flex()
           .id(cid)
           .flex_1()
-          .min_w(180)
+          .min_w(0)
           .gap(7)
           .cursor_pointer()
           .when(Boolean(extraHover), (el) => el.on_hover(extraHover))
-          .on_click(() => {
+          .on_click((_e, c2) => {
             if (baMode === "flip") {
               view.baFlip[keyPrefix] = !view.baFlip[keyPrefix];
-              cx.notify();
+              c2.notify();
             } else if (lb.length) {
               view.openLightbox(lb, Math.min(lbIdx, lb.length - 1));
             }
@@ -642,7 +646,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
         .child(slideHeading(block.title || `${s.before} ve ${s.after}`, modeToggle))
         .when(baMode === "both", (el) =>
           el.child(
-            h_flex()
+            (stackedPair ? v_flex() : h_flex())
               .w_full()
               .gap(14)
               .child(framedImg(s.before, "neutral", bRel, block.before?.caption, pairH, 0, `${keyPrefix}-ba-0`))
