@@ -81,8 +81,9 @@ export default class ArtifactHistory extends View {
     }
     this.sharingId = entry.id;
     cx.notify();
-    const cli = `${home()}/.local/bin/herdr-artifact`;
-    const res = await exec(cli, ["share", entry.manifest, "--ttl", "30d"]);
+    const res = entry.machine
+      ? await exec("sh", ["-c", 'PATH="$HOME/.local/bin:$PATH" herdr-artifact share "$1" --ttl 30d', "hist-rsh", entry.manifest], { on: entry.machine })
+      : await exec(`${home()}/.local/bin/herdr-artifact`, ["share", entry.manifest, "--ttl", "30d"]);
     this.sharingId = null;
     if (res.code === 0) {
       try {

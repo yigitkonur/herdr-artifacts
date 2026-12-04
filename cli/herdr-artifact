@@ -150,15 +150,64 @@ function normEnvStatus(v) {
   return "SKIP";
 }
 
+function inferCardLabel(blocks, idx) {
+  const first = blocks?.[0]?.type;
+  if (idx === 0) return "Özet";
+  if (first === "before_after") return "Önce / Sonra";
+  if (first === "screenshot_scrub") return `Görsel tur (${(blocks[0].frames || []).length})`;
+  if (first === "media_gallery" || first === "annotated_shot" || first === "story_steps") return "Görsel Kanıt";
+  if (first === "proof_matrix" || first === "unverified_gaps" || first === "check_suite") return "Kanıt & Eksik";
+  if (first === "next_actions_picker") return "Sonraki Adımlar";
+  if (first === "env_matrix" || first === "deploy_status") return "Ortamlar";
+  if (first === "flow_diagram" || first === "comparison_table" || first === "metric_delta") return "Detay";
+  return `Kart ${idx + 1}`;
+}
+
+function normalizeCardsStructure(data) {
+  const rawCards = Array.isArray(data.cards) ? data.cards : [];
+  // Case 1: flat blocks[] provided instead of cards[]
+  if (rawCards.length === 0 && Array.isArray(data.blocks) && data.blocks.length > 0) {
+    data.cards = autoBucketBlocks(data.blocks);
+    return;
+  }
+  // Case 2: agent accidentally put bare block objects ({ type: "kpi_strip", ... }) directly inside cards[]
+  const hasFlatBlocks = rawCards.some((c) => c && typeof c === "object" && typeof c.type === "string" && !Array.isArray(c.blocks));
+  if (hasFlatBlocks) {
+    const flat = [];
+    const proper = [];
+    for (const item of rawCards) {
+      if (!item || typeof item !== "object") continue;
+      if (Array.isArray(item.blocks)) {
+        proper.push(item);
+      } else if (typeof item.type === "string") {
+        // Hoist top-level git_delivery block to root art.git if art.git wasn't set
+        if (item.type === "git_delivery" && !data.git) {
+          const { type: _t, ...gitFields } = item;
+          data.git = gitFields;
+          continue;
+        }
+        flat.push(item);
+      }
+    }
+    data.cards = [...proper, ...autoBucketBlocks(flat)];
+  }
+  // Ensure every card has valid id, label, and non-empty blocks[]
+  data.cards = (data.cards || [])
+    .filter((c) => c && Array.isArray(c.blocks) && c.blocks.length > 0)
+    .map((c, idx) => ({
+      id: c.id || `card-${idx + 1}`,
+      label: c.label || inferCardLabel(c.blocks, idx),
+      blocks: c.blocks
+    }));
+}
+
 function normalizeArtifact(raw) {
   const data = structuredClone(raw);
   if (!data.version) data.version = "1";
   if (!data.lang) data.lang = loadConfig().lang || "tr";
   if (!data.archetype) data.archetype = "general";
   if (!data.created_at) data.created_at = new Date().toISOString();
-  if ((!Array.isArray(data.cards) || data.cards.length === 0) && Array.isArray(data.blocks)) {
-    data.cards = autoBucketBlocks(data.blocks);
-  }
+  normalizeCardsStructure(data);
   for (const card of data.cards || []) {
     for (const b of card.blocks || []) {
       if (b?.type === "proof_matrix" && Array.isArray(b.rows)) {
@@ -202,9 +251,12 @@ function validateArtifact(raw) {
     warnings.push(`bluf çok uzun (${art.bluf.length} kr > 240 önerilen; verbose yazma).`);
   }
   if (!Array.isArray(art.cards) || art.cards.length === 0) {
-    errors.push("En az 1 kart (cards[] veya blocks[]) zorunlu.");
+    errors.push("En az 1 geçerli kart (cards[].blocks[] veya blocks[]) zorunlu.");
   }
   const blocks = allBlocks(art);
+  if (blocks.length === 0) {
+    errors.push("Hiç geçerli içerik bloğu bulunamadı — kartların içinde blocks[] dizisi olmalı.");
+  }
   let hasProof = false;
   let hasGaps = false;
   for (const b of blocks) {
@@ -431,6 +483,10 @@ function cmdRenderHtml(inputPath, flags) {
   const baseDir = path.dirname(abs);
   const mode = flags.mode || "inline"; // inline (data URI) | relative (for HTTP/R2 server)
   const html = renderArtifactHtml(art, { baseDir, mode });
+  if (flags.out === "-") {
+    process.stdout.write(html);
+    return;
+  }
   const outPath = flags.out ? path.resolve(flags.out) : path.join(baseDir, "preview.html");
   fs.writeFileSync(outPath, html, "utf8");
   console.log(JSON.stringify({ ok: true, out: outPath, bytes: Buffer.byteLength(html, "utf8"), mode }, null, 2));

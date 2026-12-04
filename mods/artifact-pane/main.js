@@ -7,7 +7,7 @@ import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import {
   appHome, checking, closeOverlay, exec, home, notify, openOverlay,
-  panes, props, readTextFile, run, setShared, shared, terminals
+  panes, props, readTextFile, run, setShared, shared, terminals, writeTextFile
 } from "herdr";
 import { hairline, ic, PAPER, renderBlock, renderQuietGitLine, SANS, semanticInk, SERIF, textAction } from "./components.js";
 import { askArtifactNative, composeSelectedActionsPrompt, sendToTerminal } from "./chat.js";
@@ -15,6 +15,65 @@ import { formatAge, tr } from "./i18n.js";
 
 const SAFE_KEY = (s) => String(s ?? "art").replace(/[^a-zA-Z0-9._-]+/g, "_").slice(-64);
 const SOLO_SLIDE_TYPES = new Set(["before_after", "screenshot_scrub", "annotated_shot", "media_gallery", "media_clip"]);
+
+function autoBucketFlatBlocks(blocks) {
+  const buckets = {
+    ozet: { id: "ozet", label: "Özet", blocks: [] },
+    gorsel: { id: "gorsel", label: "Görsel Kanıt", blocks: [] },
+    kanit: { id: "kanit", label: "Kanıt & Eksik", blocks: [] },
+    sonraki: { id: "sonraki", label: "Sonraki Adımlar", blocks: [] }
+  };
+  const visual = new Set(["screenshot_scrub", "before_after", "annotated_shot", "story_steps", "media_gallery", "media_clip"]);
+  const proof = new Set([
+    "proof_matrix", "unverified_gaps", "check_suite", "command_receipt",
+    "api_probe", "mcp_tool_matrix", "file_changes", "key_diff",
+    "audit_findings", "security_scorecard", "perf_waterfall", "env_matrix"
+  ]);
+  for (const b of blocks || []) {
+    if (!b?.type) continue;
+    if (b.type === "next_actions_picker") buckets.sonraki.blocks.push(b);
+    else if (visual.has(b.type)) buckets.gorsel.blocks.push(b);
+    else if (proof.has(b.type)) buckets.kanit.blocks.push(b);
+    else buckets.ozet.blocks.push(b);
+  }
+  return Object.values(buckets).filter((c) => c.blocks.length > 0);
+}
+
+function normalizeParsedArtifact(parsed) {
+  if (!parsed || typeof parsed !== "object") return parsed;
+  const raw = Array.isArray(parsed.cards) ? parsed.cards : [];
+  if (raw.length === 0 && Array.isArray(parsed.blocks) && parsed.blocks.length > 0) {
+    parsed.cards = autoBucketFlatBlocks(parsed.blocks);
+    return parsed;
+  }
+  const hasFlat = raw.some((c) => c && typeof c === "object" && typeof c.type === "string" && !Array.isArray(c.blocks));
+  if (hasFlat) {
+    const proper = [];
+    const flat = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      if (Array.isArray(item.blocks)) proper.push(item);
+      else if (typeof item.type === "string") {
+        if (item.type === "git_delivery" && !parsed.git) {
+          const { type: _t, ...g } = item;
+          parsed.git = g;
+          continue;
+        }
+        flat.push(item);
+      }
+    }
+    parsed.cards = [...proper, ...autoBucketFlatBlocks(flat)];
+  } else {
+    parsed.cards = raw
+      .filter((c) => c && Array.isArray(c.blocks) && c.blocks.length > 0)
+      .map((c, i) => ({
+        id: c.id || `card-${i + 1}`,
+        label: c.label || (i === 0 ? "Özet" : `Kart ${i + 1}`),
+        blocks: c.blocks
+      }));
+  }
+  return parsed;
+}
 
 function collectMediaRefs(artifact) {
   const out = [];
@@ -226,7 +285,7 @@ export default class ArtifactPane extends View {
       const rawText = await (this.on ? readTextFile(manifestPath, { on: this.on }) : readTextFile(manifestPath));
       if (seq !== this._loadSeq) return;
       if (!rawText) throw new Error(`Dosya okunamadı: ${manifestPath}`);
-      const parsed = JSON.parse(rawText);
+      const parsed = normalizeParsedArtifact(JSON.parse(rawText));
       this.artifact = parsed;
       this.slides = expandStorySlides(parsed);
       const want = this._initialCardPending != null ? this._initialCardPending : 0;
@@ -429,9 +488,25 @@ export default class ArtifactPane extends View {
 
   async openInBrowser() {
     if (!this.manifestPath) return;
-    const cli = `${home()}/.local/bin/herdr-artifact`;
-    await exec("sh", ["-c", `"$1" preview "$2" --seconds 300 >/dev/null 2>&1 &`, "art-prev", cli, this.manifestPath]);
-    notify({ title: "Tarayıcıda açılıyor (ui-sdk.dev)", level: "info" });
+    if (!this.on) {
+      const cli = `${home()}/.local/bin/herdr-artifact`;
+      await exec("sh", ["-c", `"$1" preview "$2" --seconds 300 >/dev/null 2>&1 &`, "art-prev", cli, this.manifestPath]);
+      notify({ title: "Tarayıcıda açılıyor (ui-sdk.dev)", level: "info" });
+      return;
+    }
+    // Remote machine (e.g. monster): render self-contained inline HTML remotely, write locally, open in Mac browser
+    notify({ title: `${this.on} üzerinden hazırlanıyor…`, level: "info" });
+    const res = await exec("sh", ["-c", 'PATH="$HOME/.local/bin:$PATH" herdr-artifact render-html "$1" --mode inline --out -', "art-rhtml", this.manifestPath], { on: this.on });
+    if (res.code !== 0 || !res.stdout) {
+      notify({ title: "Tarayıcı önizlemesi alınamadı", body: (res.stderr || "").slice(0, 100), level: "warning" });
+      return;
+    }
+    const cacheDir = `${appHome()}/data/artifact-cache`;
+    await exec("mkdir", ["-p", cacheDir]);
+    const tmpHtml = `${cacheDir}/preview-${SAFE_KEY(this.artifact?.id || Date.now())}.html`;
+    const prevHtml = await readTextFile(tmpHtml).catch(() => null);
+    await writeTextFile(tmpHtml, res.stdout, prevHtml);
+    await exec("open", [tmpHtml]);
   }
 
   async shareArtifact(ttl, cx) {
@@ -439,8 +514,9 @@ export default class ArtifactPane extends View {
     this.sharing = true;
     this.shareMenuOpen = false;
     cx.notify();
-    const cli = `${home()}/.local/bin/herdr-artifact`;
-    const res = await exec(cli, ["share", this.manifestPath, "--ttl", ttl || "30d"]);
+    const res = this.on
+      ? await exec("sh", ["-c", 'PATH="$HOME/.local/bin:$PATH" herdr-artifact share "$1" --ttl "$2"', "art-rsh", this.manifestPath, ttl || "30d"], { on: this.on })
+      : await exec(`${home()}/.local/bin/herdr-artifact`, ["share", this.manifestPath, "--ttl", ttl || "30d"]);
     this.sharing = false;
     if (res.code === 0) {
       try {

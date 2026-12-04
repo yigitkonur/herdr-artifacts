@@ -780,10 +780,62 @@ function renderBlock(b, ctx, opts = {}) {
   }
 }
 
+function autoBucketFlatBlocks(blocks) {
+  const buckets = {
+    ozet: { id: "ozet", label: "Özet", blocks: [] },
+    gorsel: { id: "gorsel", label: "Görsel Kanıt", blocks: [] },
+    kanit: { id: "kanit", label: "Kanıt & Eksik", blocks: [] },
+    sonraki: { id: "sonraki", label: "Sonraki Adımlar", blocks: [] }
+  };
+  const visual = new Set(["screenshot_scrub", "before_after", "annotated_shot", "story_steps", "media_gallery", "media_clip"]);
+  const proof = new Set([
+    "proof_matrix", "unverified_gaps", "check_suite", "command_receipt",
+    "api_probe", "mcp_tool_matrix", "file_changes", "key_diff",
+    "audit_findings", "security_scorecard", "perf_waterfall", "env_matrix"
+  ]);
+  for (const b of blocks || []) {
+    if (!b?.type) continue;
+    if (b.type === "next_actions_picker") buckets.sonraki.blocks.push(b);
+    else if (visual.has(b.type)) buckets.gorsel.blocks.push(b);
+    else if (proof.has(b.type)) buckets.kanit.blocks.push(b);
+    else buckets.ozet.blocks.push(b);
+  }
+  return Object.values(buckets).filter((c) => c.blocks.length > 0);
+}
+
+function normalizeCardsForRender(artifact) {
+  const raw = Array.isArray(artifact?.cards) ? artifact.cards : [];
+  if (raw.length === 0 && Array.isArray(artifact?.blocks) && artifact.blocks.length > 0) {
+    return autoBucketFlatBlocks(artifact.blocks);
+  }
+  const hasFlat = raw.some((c) => c && typeof c === "object" && typeof c.type === "string" && !Array.isArray(c.blocks));
+  if (!hasFlat) {
+    return raw
+      .filter((c) => c && Array.isArray(c.blocks) && c.blocks.length > 0)
+      .map((c, i) => ({ id: c.id || `card-${i + 1}`, label: c.label || (i === 0 ? "Özet" : `Kart ${i + 1}`), blocks: c.blocks }));
+  }
+  const proper = [];
+  const flat = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    if (Array.isArray(item.blocks)) proper.push(item);
+    else if (typeof item.type === "string") {
+      if (item.type === "git_delivery" && !artifact.git) {
+        const { type: _t, ...g } = item;
+        artifact.git = g;
+        continue;
+      }
+      flat.push(item);
+    }
+  }
+  return [...proper, ...autoBucketFlatBlocks(flat)];
+}
+
 function expandStorySlides(artifact) {
   const solo = new Set(["before_after", "screenshot_scrub", "annotated_shot", "media_gallery", "media_clip"]);
+  const normalizedCards = normalizeCardsForRender(artifact);
   const slides = [];
-  for (const card of artifact?.cards || []) {
+  for (const card of normalizedCards) {
     const blocks = card.blocks || [];
     const heavy = blocks.filter((b) => solo.has(b?.type)).length;
     if (heavy <= 1 && !(heavy === 1 && blocks.length > 1)) {
