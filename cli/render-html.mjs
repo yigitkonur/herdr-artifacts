@@ -483,7 +483,7 @@ function renderBlock(b, ctx, opts = {}) {
 
     case "metric_delta": {
       const items = b.items || [];
-      return `<section class="block surface-card">
+      return `<section class="block wide-stage surface-card">
         <div class="sec-head"><h2 class="serif-h2 with-ic">${svgIcon("bar-chart", 18, "accent")}${esc(b.title || "Önce → Sonra değişim")}</h2></div>
         <div class="delta-list">${items.map((m) => {
           const pct = typeof m.pct === "number" ? Math.max(0, Math.min(100, m.pct)) : null;
@@ -565,13 +565,15 @@ function renderBlock(b, ctx, opts = {}) {
       </section>`;
     }
 
-    case "impact_strip":
-      return `<section class="block impact-grid">${(b.items || []).map((it) => `
+    case "impact_strip": {
+      const items = b.items || [];
+      return `<section class="block impact-grid${items.length === 4 ? " cols-2x2" : ""}">${items.map((it) => `
         <div class="surface-card impact-card">
           <div class="with-ic small stone strong">${svgIcon(it.icon || "sparkles", 15, toneClass(it.tone || "accent"))}${esc(it.label || "")}</div>
           <div class="serif-h2 ${toneClass(it.tone || "ink")}" style="font-size:18px;margin-top:4px">${esc(it.verdict || "")}</div>
           ${it.detail ? `<div class="row-sub">${esc(it.detail)}</div>` : ""}
         </div>`).join("")}</section>`;
+    }
 
     case "bento_cards": {
       const cols = b.columns === 3 ? 3 : 2;
@@ -1171,6 +1173,8 @@ export function renderArtifactHtml(artifact, opts = {}) {
     .ms-item { padding: 8px 10px; border-radius: 6px; background: var(--ui-background); border: 1px solid var(--ui-border); }
 
     .impact-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 12px; }
+    .impact-grid.cols-2x2 { grid-template-columns: repeat(2, 1fr); }
+    @media (max-width: 560px) { .impact-grid.cols-2x2 { grid-template-columns: 1fr; } }
     .impact-card { gap: 4px; }
 
     .bento-grid { display: grid; gap: 12px; }
@@ -1384,7 +1388,8 @@ export function renderArtifactHtml(artifact, opts = {}) {
       if (nextBtn) nextBtn.style.visibility = curCard >= cards.length - 1 ? "hidden" : "visible";
       window.scrollTo({ top: 0, behavior: "instant" });
     }
-    showCard(0);
+    const initSlide = Number(new URLSearchParams(location.search).get("slide") || (location.hash.match(/slide=(\d+)/)?.[1]) || 0);
+    showCard(Number.isFinite(initSlide) ? initSlide : 0);
 
     document.querySelectorAll("[data-jump]").forEach((el) => el.addEventListener("click", () => showCard(Number(el.dataset.jump))));
     if (prevBtn) prevBtn.addEventListener("click", () => showCard(curCard - 1));
