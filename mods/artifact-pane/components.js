@@ -72,6 +72,46 @@ export function hairline() {
   return div().w_full().h(1).flex_none().bg(PAPER.rule);
 }
 
+function itemText(val) {
+  if (val == null) return "";
+  if (typeof val === "string" || typeof val === "number") return String(val);
+  if (typeof val === "object") {
+    const head = val.title || val.label || val.name || val.item || val.assumption || val.claim || "";
+    const tail = val.detail || val.reason || val.body || val.description || val.why || val.evidence || val.text || "";
+    if (head && tail && head !== tail) return `${head}: ${tail}`;
+    return String(head || tail || "");
+  }
+  return String(val);
+}
+
+function mediaPlaceholder(view, pathHint, s) {
+  if (view.mediaLoading) {
+    return h_flex()
+      .gap(8)
+      .items_center()
+      .child(svg("mods/workspace-chrome/spinner.svg").size(13).flex_none().text_color(PAPER.accent).spin(850))
+      .child(div().text_size(12).text_color(PAPER.stone).child(s.preloading));
+  }
+  const base = pathHint ? String(pathHint).split("/").pop() : "";
+  return v_flex()
+    .items_center()
+    .gap(5)
+    .px(16)
+    .child(ic("alert-triangle", 16, PAPER.warn))
+    .child(div().text_size(12.5).font_medium().text_color(PAPER.stone).child("Görsel dosyasına ulaşılamadı"))
+    .when(Boolean(base), (e) => e.child(div().font_family(MONO).text_size(11).text_color(PAPER.faint).child(base)));
+}
+
+function stripHtmlPreview(html) {
+  return String(html || "")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 360);
+}
+
 // Balanced multi-row card grid: eliminates awkward 3+1 orphan wraps (4 items -> 2x2, 6 -> 3x2, etc.)
 function cardGrid(nodes, preferredCols = null, gap = 10) {
   const list = (nodes || []).filter(Boolean);
@@ -530,19 +570,21 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
     case "git_delivery":
       return v_flex().w_full().py(4).child(renderQuietGitLine(block, view.lang));
 
-    case "bluf_summary":
+    case "bluf_summary": {
+      const bullets = (block.bullets || block.items || block.points || []).map(itemText).filter(Boolean);
+      const headline = block.headline || block.summary || block.text || "";
       return v_flex()
         .w_full()
         .gap(10)
-        .when(Boolean(block.headline) && !opts.hideHeadline, (el) =>
-          el.child(div().text_size(14.5).font_medium().text_color(PAPER.ink).child(String(block.headline)))
+        .when(Boolean(headline) && !opts.hideHeadline, (el) =>
+          el.child(div().text_size(14.5).font_medium().text_color(PAPER.ink).child(String(headline)))
         )
-        .when(Array.isArray(block.bullets) && block.bullets.length > 0, (el) =>
+        .when(bullets.length > 0, (el) =>
           el.child(
             v_flex()
               .gap(6)
               .children(
-                block.bullets.slice(0, 4).map((line) =>
+                bullets.slice(0, 5).map((line) =>
                   h_flex()
                     .gap(9)
                     .items_start()
@@ -552,9 +594,10 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
               )
           )
         );
+    }
 
     case "kpi_strip": {
-      const items = block.items || [];
+      const items = block.items || block.metrics || block.kpis || [];
       return surfaceCard()
         .py(12)
         .px(14)
@@ -575,18 +618,18 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                       .text_size(25)
                       .font_bold()
                       .text_color(k.tone && k.tone !== "neutral" ? semanticInk(k.tone) : PAPER.ink)
-                      .child(String(k.value ?? ""))
+                      .child(String(k.value ?? k.number ?? ""))
                   )
-                  .child(div().text_size(12).font_semibold().text_color(PAPER.inkSoft).child(String(k.label || "")))
-                  .when(Boolean(k.hint), (el) => el.child(div().text_size(11).text_color(PAPER.stone).child(String(k.hint))))
+                  .child(div().text_size(12).font_semibold().text_color(PAPER.inkSoft).child(String(k.label || k.title || "")))
+                  .when(Boolean(k.hint || k.detail), (el) => el.child(div().text_size(11).text_color(PAPER.stone).child(String(k.hint || k.detail))))
               )
             )
         );
     }
 
     case "proof_matrix": {
-      const rows = block.rows || [];
-      const passCount = rows.filter((r) => normStatus(r.result) === "PASS").length;
+      const rows = block.rows || block.items || [];
+      const passCount = rows.filter((r) => normStatus(r.result || r.status) === "PASS").length;
       return surfaceCard()
         .child(slideHeading(block.title || s.proofTitle, div().px(8).py(2).rounded(10).bg(passCount === rows.length ? PAPER.okTint : PAPER.warnTint).text_size(11.5).font_semibold().text_color(passCount === rows.length ? PAPER.ok : PAPER.warn).child(`${passCount} / ${rows.length} geçti`), "shield-check", "ok"))
         .child(hairline())
@@ -595,8 +638,10 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
             .gap(0)
             .children(
               rows.map((r, idx) => {
-                const res = normStatus(r.result);
+                const res = normStatus(r.result || r.status);
                 const icName = res === "PASS" ? "circle-check" : res === "FAIL" ? "x-circle" : "alert-triangle";
+                const claim = r.claim || r.title || r.label || r.check || itemText(r);
+                const evidence = r.evidence || r.detail || r.proof || "";
                 return v_flex()
                   .w_full()
                   .child(
@@ -611,8 +656,8 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                           .flex_1()
                           .min_w(0)
                           .gap(2)
-                          .child(div().text_size(13.5).font_medium().text_color(PAPER.ink).child(String(r.claim || "")))
-                          .when(Boolean(r.evidence), (el) => el.child(div().font_family(MONO).text_size(11.5).text_color(PAPER.stone).child(String(r.evidence))))
+                          .child(div().text_size(13.5).font_medium().text_color(PAPER.ink).child(String(claim)))
+                          .when(Boolean(evidence), (el) => el.child(div().font_family(MONO).text_size(11.5).text_color(PAPER.stone).child(String(evidence))))
                       )
                   )
                   .when(idx < rows.length - 1, (el) => el.child(hairline()));
@@ -622,7 +667,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
     }
 
     case "unverified_gaps": {
-      const items = (block.items || []).filter(Boolean);
+      const items = (block.items || block.gaps || []).map(itemText).filter(Boolean);
       const isClear = items.length === 0;
       return v_flex()
         .w_full()
@@ -666,17 +711,32 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
     }
 
     case "check_suite": {
-      const checks = block.checks || [];
-      return v_flex()
-        .w_full()
-        .gap(6)
-        .child(subHeading(block.title || s.checksTitle))
+      const checks = block.checks || block.items || block.tests || [];
+      const passCount = checks.filter((c) => normStatus(c.result || c.status) === "PASS").length;
+      return surfaceCard()
+        .child(
+          slideHeading(
+            block.title || s.checksTitle,
+            div()
+              .px(8)
+              .py(2)
+              .rounded(10)
+              .bg(passCount === checks.length ? PAPER.okTint : PAPER.dangerTint)
+              .text_size(11.5)
+              .font_semibold()
+              .text_color(passCount === checks.length ? PAPER.ok : PAPER.danger)
+              .child(`${passCount} / ${checks.length} geçti`),
+            "list-checks"
+          )
+        )
         .child(hairline())
         .children(
           checks.map((c, idx) => {
             const cid = `${keyPrefix}-chk-${idx}`;
-            const expanded = view.expandedIds.has(cid);
-            const res = c.result || "PASS";
+            const res = normStatus(c.result || c.status);
+            const hasDetail = Boolean(c.command || c.output);
+            const defaultOpen = hasDetail && (res !== "PASS" || (checks.length <= 2 && idx === 0));
+            const expanded = hasDetail && view.isExpanded(cid, defaultOpen);
             return v_flex()
               .w_full()
               .child(
@@ -687,28 +747,27 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                   .px(4)
                   .gap(10)
                   .items_center()
-                  .cursor_pointer()
-                  .hover((st) => st.bg(PAPER.surface))
-                  .on_click((_e, c2) => { view.toggleExpand(cid); c2.notify(); })
-                  .child(div().w(14).text_size(12.5).font_bold().text_color(semanticInk(res)).child(res === "PASS" ? "✓" : "✕"))
-                  .child(div().flex_1().min_w(0).text_size(13).font_medium().text_color(PAPER.ink).child(String(c.name || "")))
-                  .when(Boolean(c.duration), (el) => el.child(div().text_size(11.5).text_color(PAPER.stone).child(String(c.duration))))
-                  .child(div().text_size(11.5).text_color(PAPER.faint).child(expanded ? "Gizle" : "Çıktı"))
+                  .when(hasDetail, (el) => el.cursor_pointer().hover((st) => st.bg(PAPER.surface)).on_click((_e, c2) => { view.toggleExpand(cid, defaultOpen); c2.notify(); }))
+                  .child(ic(res === "PASS" ? "circle-check" : res === "WARN" ? "alert-triangle" : "x-circle", 14, semanticInk(res)))
+                  .child(div().flex_1().min_w(0).text_size(13).font_medium().text_color(PAPER.ink).child(String(c.name || c.title || c.label || "")))
+                  .when(Boolean(c.duration), (el) => el.child(div().font_family(MONO).text_size(11.5).text_color(PAPER.stone).child(String(c.duration))))
+                  .when(hasDetail, (el) => el.child(div().text_size(11.5).text_color(PAPER.accent).child(expanded ? "Gizle" : "Çıktı")))
               )
               .when(expanded, (el) =>
                 el.child(
                   v_flex()
                     .mb(8)
                     .p(10)
-                    .bg(PAPER.surface)
+                    .rounded(6)
+                    .bg(PAPER.bg)
                     .border_l_2()
-                    .border_color(PAPER.ruleStrong)
+                    .border_color(res === "PASS" ? PAPER.ruleStrong : PAPER.danger)
                     .gap(5)
                     .when(Boolean(c.command), (e2) => e2.child(div().font_family(MONO).text_size(11.5).text_color(PAPER.ink).child(`$ ${c.command}`)))
                     .when(Boolean(c.output), (e2) => e2.child(div().font_family(MONO).text_size(11.5).text_color(PAPER.inkSoft).child(String(c.output).slice(0, 1200))))
                 )
               )
-              .child(hairline());
+              .when(idx < checks.length - 1, (el) => el.child(hairline()));
           })
         );
     }
@@ -777,8 +836,12 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
         );
 
     case "screenshot_scrub": {
-      const frames = block.frames || [];
-      if (frames.length === 0) return null;
+      const frames = block.frames || block.items || [];
+      if (frames.length === 0) {
+        return surfaceCard()
+          .child(slideHeading(block.title || "Görsel tur", null, "eye"))
+          .child(div().text_size(13).text_color(PAPER.stone).child("Bu görsel turda gösterilecek kare bulunamadı."));
+      }
       const cur = Math.max(0, Math.min(frames.length - 1, view.scrubIndex[keyPrefix] ?? 0));
       const frame = frames[cur];
       const rel = view.mediaMap.get(frame.path) || null;
@@ -864,7 +927,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
             .child(
               rel
                 ? image(rel).w_full().h(stageH - 16)
-                : div().text_size(12.5).text_color(PAPER.stone).child(s.preloading)
+                : mediaPlaceholder(view, frame.path, s)
             )
         )
         // Clean editorial caption + expand
@@ -983,7 +1046,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
               .border_1()
               .border_color(tone === "ok" ? PAPER.ok : PAPER.rule)
               .overflow_hidden()
-              .child(rel ? image(rel).w_full().h(hPx - 16) : div().text_size(12).text_color(PAPER.faint).child(s.preloading))
+              .child(rel ? image(rel).w_full().h(hPx - 16) : mediaPlaceholder(view, lbIdx === 0 ? block.before?.path : block.after?.path, s))
           )
           .when(Boolean(caption), (el) => el.child(div().text_size(12.5).text_color(PAPER.stone).child(String(caption))));
 
@@ -1119,7 +1182,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                       .border_color(it.recommended ? PAPER.accent : PAPER.rule)
                       .bg(PAPER.mat)
                       .overflow_hidden()
-                      .child(rel ? image(rel).w(156).h(96) : h_flex().size_full().items_center().justify_center().text_size(11).text_color(PAPER.faint).child("…"))
+                      .child(rel ? image(rel).w(156).h(96) : h_flex().size_full().items_center().justify_center().child(mediaPlaceholder(view, it.path, s)))
                   )
                   .child(
                     h_flex()
@@ -1136,98 +1199,149 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
     case "media_clip": {
       const posterRel = block.poster ? view.mediaMap.get(block.poster) : null;
       const absClip = view.resolveAssetPath(block.path);
-      return v_flex()
-        .w_full()
-        .gap(10)
-        .child(slideHeading(block.title || "Video kaydı", block.duration ? div().text_size(12).text_color(PAPER.stone).child(block.duration) : null))
+      const clipName = block.path ? String(block.path).split("/").pop() : "video";
+      return surfaceCard()
+        .child(slideHeading(block.title || "Video kaydı", block.duration ? div().font_family(MONO).text_size(12).text_color(PAPER.stone).child(block.duration) : null, "eye"))
         .when(Boolean(posterRel), (el) => el.child(div().p(6).rounded(5).bg(PAPER.mat).border_1().border_color(PAPER.rule).overflow_hidden().child(image(posterRel).w_full().h(220))))
-        .child(h_flex().child(textAction("Kaydı oynat", `${keyPrefix}-play`, () => { if (absClip) exec("open", [absClip]).catch(() => {}); }, { primary: true })));
+        .when(!posterRel, (el) =>
+          el.child(
+            h_flex()
+              .w_full()
+              .p(14)
+              .rounded(6)
+              .bg(PAPER.bg)
+              .border_1()
+              .border_color(PAPER.rule)
+              .items_center()
+              .justify_between()
+              .gap(10)
+              .child(
+                h_flex()
+                  .gap(8)
+                  .items_center()
+                  .child(ic("eye", 16, PAPER.accent))
+                  .child(div().font_family(MONO).text_size(12).text_color(PAPER.inkSoft).child(clipName))
+              )
+              .when(Boolean(block.duration), (e2) => e2.child(div().font_family(MONO).text_size(11.5).text_color(PAPER.stone).child(String(block.duration))))
+          )
+        )
+        .child(h_flex().child(textAction("Kaydı oynat", `${keyPrefix}-play`, () => { if (absClip) exec("open", [absClip]).catch(() => {}); }, { primary: true, icon: "external-link" })));
     }
 
     case "file_changes": {
       const cid = `${keyPrefix}-files`;
-      const files = block.files || [];
-      const expanded = view.expandedIds.has(cid);
-      return v_flex()
-        .w_full()
-        .gap(6)
+      const files = block.files || block.items || block.changes || [];
+      const totalAdd = files.reduce((acc, f) => acc + (Number(f.added) || 0), 0);
+      const totalDel = files.reduce((acc, f) => acc + (Number(f.removed) || 0), 0);
+      // ALWAYS open by default so dedicated slides never appear empty!
+      const expanded = view.isExpanded(cid, true);
+      return surfaceCard()
         .child(
           h_flex()
             .id(cid)
             .w_full()
-            .py(6)
             .items_center()
             .justify_between()
+            .gap(10)
             .cursor_pointer()
-            .hover((st) => st.bg(PAPER.surface))
-            .on_click((_e, c2) => { view.toggleExpand(cid); c2.notify(); })
-            .child(div().text_size(13).font_semibold().text_color(PAPER.inkSoft).child(`${s.filesTitle} (${files.length})`))
-            .child(div().text_size(12).text_color(PAPER.stone).child(expanded ? "Gizle" : "Göster"))
-        )
-        .when(expanded, (el) =>
-          el.child(
-            v_flex()
-              .gap(0)
-              .child(hairline())
-              .children(
-                files.map((f) =>
-                  v_flex()
-                    .py(7)
-                    .gap(2)
-                    .child(
-                      h_flex()
-                        .justify_between()
-                        .gap(8)
-                        .child(div().flex_1().min_w(0).truncate().font_family(MONO).text_size(11.5).text_color(PAPER.ink).child(String(f.path || "")))
-                        .child(
-                          h_flex()
-                            .gap(6)
-                            .child(div().font_family(MONO).text_size(11).text_color(PAPER.ok).child(`+${f.added ?? 0}`))
-                            .child(div().font_family(MONO).text_size(11).text_color(PAPER.danger).child(`-${f.removed ?? 0}`))
-                        )
-                    )
-                    .when(Boolean(f.why), (e2) => e2.child(div().text_size(12).text_color(PAPER.stone).child(String(f.why))))
-                    .child(hairline())
-                )
-              )
-          )
-        );
-    }
-
-    case "key_diff": {
-      const cid = `${keyPrefix}-diff`;
-      const expanded = view.expandedIds.has(cid);
-      const diffText = String(block.diff || "");
-      const diffLines = diffText.split("\n").slice(0, 120);
-      return v_flex()
-        .w_full()
-        .gap(6)
-        .child(
-          h_flex()
-            .id(cid)
-            .w_full()
-            .px(10)
-            .py(7)
-            .rounded(6)
-            .bg(PAPER.surfaceHigh)
-            .border_1()
-            .border_color(PAPER.rule)
-            .items_center()
-            .justify_between()
-            .cursor_pointer()
-            .hover((st) => st.bg(PAPER.surface))
-            .on_click((_e, c2) => { view.toggleExpand(cid); c2.notify(); })
+            .on_click((_e, c2) => { view.toggleExpand(cid, true); c2.notify(); })
             .child(
               h_flex()
                 .flex_1()
                 .min_w(0)
                 .gap(7)
                 .items_center()
-                .child(ic("file-code", 14, PAPER.accent))
-                .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().text_color(PAPER.ink).child(`${block.title || s.diffTitle}${block.file ? ` (${block.file})` : ""}`))
+                .child(ic("file-code", 16, PAPER.accent))
+                .child(div().font_family(SERIF).text_size(18).font_bold().text_color(PAPER.ink).child(block.title || `${s.filesTitle} (${files.length})`))
             )
             .child(
               h_flex()
+                .flex_none()
+                .gap(8)
+                .items_center()
+                .when(totalAdd > 0 || totalDel > 0, (e) =>
+                  e.child(
+                    h_flex()
+                      .gap(5)
+                      .px(7)
+                      .py(2)
+                      .rounded(8)
+                      .bg(PAPER.surface)
+                      .child(div().font_family(MONO).text_size(11).font_semibold().text_color(PAPER.ok).child(`+${totalAdd}`))
+                      .child(div().font_family(MONO).text_size(11).font_semibold().text_color(PAPER.danger).child(`-${totalDel}`))
+                  )
+                )
+                .child(div().text_size(12).font_medium().text_color(PAPER.stone).child(expanded ? "Gizle" : "Göster"))
+            )
+        )
+        .when(expanded, (el) =>
+          el.child(
+            files.length === 0
+              ? div().text_size(12.5).text_color(PAPER.stone).child("Dosya listesi boş.")
+              : v_flex()
+                  .gap(0)
+                  .child(hairline())
+                  .children(
+                    files.map((f, idx) => {
+                      const fPath = typeof f === "string" ? f : (f.path || f.file || f.name || "");
+                      const fWhy = typeof f === "object" ? (f.why || f.reason || f.summary || f.note || "") : "";
+                      const hasStats = typeof f === "object" && (f.added != null || f.removed != null);
+                      return v_flex()
+                        .py(9)
+                        .gap(3)
+                        .child(
+                          h_flex()
+                            .justify_between()
+                            .items_center()
+                            .gap(10)
+                            .child(div().flex_1().min_w(0).truncate().font_family(MONO).text_size(12).font_semibold().text_color(PAPER.ink).child(String(fPath)))
+                            .when(hasStats, (e2) =>
+                              e2.child(
+                                h_flex()
+                                  .flex_none()
+                                  .gap(6)
+                                  .child(div().font_family(MONO).text_size(11.5).font_medium().text_color(PAPER.ok).child(`+${f.added ?? 0}`))
+                                  .child(div().font_family(MONO).text_size(11.5).font_medium().text_color(PAPER.danger).child(`-${f.removed ?? 0}`))
+                              )
+                            )
+                        )
+                        .when(Boolean(fWhy), (e2) => e2.child(div().text_size(12.5).line_height("18px").text_color(PAPER.inkSoft).child(String(fWhy))))
+                        .when(idx < files.length - 1, (e2) => e2.child(div().pt(6).child(hairline())));
+                    })
+                  )
+          )
+        );
+    }
+
+    case "key_diff": {
+      const cid = `${keyPrefix}-diff`;
+      // ALWAYS open by default so diff slides show the actual diff immediately!
+      const expanded = view.isExpanded(cid, true);
+      const diffText = String(block.diff || block.patch || block.code || block.content || "");
+      const diffFile = block.file || block.path || "";
+      const diffLines = diffText.split("\n").slice(0, 120);
+      return surfaceCard()
+        .child(
+          h_flex()
+            .id(cid)
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(8)
+            .cursor_pointer()
+            .on_click((_e, c2) => { view.toggleExpand(cid, true); c2.notify(); })
+            .child(
+              h_flex()
+                .flex_1()
+                .min_w(0)
+                .gap(7)
+                .items_center()
+                .child(ic("file-code", 15, PAPER.accent))
+                .child(div().flex_1().min_w(0).truncate().font_family(SERIF).text_size(17).font_bold().text_color(PAPER.ink).child(`${block.title || s.diffTitle}${diffFile ? ` (${diffFile})` : ""}`))
+            )
+            .child(
+              h_flex()
+                .flex_none()
                 .gap(8)
                 .items_center()
                 .child(
@@ -1239,7 +1353,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                     .rounded(4)
                     .items_center()
                     .cursor_pointer()
-                    .hover((st) => st.bg(PAPER.hover))
+                    .hover((st) => st.bg(PAPER.surface))
                     .on_mouse_down("left", (_e, c2) => c2.stop_propagation())
                     .on_click((_e, c2) => {
                       c2.stop_propagation();
@@ -1249,53 +1363,54 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                     .child(ic("copy", 11.5, PAPER.stone))
                     .child(div().text_size(11.5).text_color(PAPER.stone).child("Kopyala"))
                 )
-                .child(div().text_size(12).font_medium().text_color(PAPER.accent).child(expanded ? "Gizle" : "Aç"))
+                .child(div().text_size(12).font_medium().text_color(PAPER.stone).child(expanded ? "Gizle" : "Aç"))
             )
         )
         .when(expanded, (el) =>
           el.child(
-            v_flex()
-              .id(`${cid}-scroll`)
-              .w_full()
-              .max_h(240)
-              .overflow_y_scrollbar()
-              .rounded(7)
-              .border_1()
-              .border_color(PAPER.ruleStrong)
-              .bg(PAPER.surfaceHigh)
-              .py(6)
-              .children(
-                diffLines.map((ln) => {
-                  const isAdd = ln.startsWith("+") && !ln.startsWith("+++");
-                  const isDel = ln.startsWith("-") && !ln.startsWith("---");
-                  const isHunk = ln.startsWith("@@");
-                  return div()
-                    .w_full()
-                    .px(10)
-                    .py(1)
-                    .when(isAdd, (e) => e.bg(PAPER.okTint))
-                    .when(isDel, (e) => e.bg(PAPER.dangerTint))
-                    .when(isHunk, (e) => e.bg(PAPER.accentTint))
-                    .font_family(MONO)
-                    .text_size(11.5)
-                    .text_color(isAdd ? PAPER.ok : isDel ? PAPER.danger : isHunk ? PAPER.accent : PAPER.inkSoft)
-                    .child(ln || " ");
-                })
-              )
+            diffText.trim()
+              ? v_flex()
+                  .id(`${cid}-scroll`)
+                  .w_full()
+                  .max_h(280)
+                  .overflow_y_scrollbar()
+                  .rounded(6)
+                  .border_1()
+                  .border_color(PAPER.rule)
+                  .bg(PAPER.bg)
+                  .py(6)
+                  .children(
+                    diffLines.map((ln) => {
+                      const isAdd = ln.startsWith("+") && !ln.startsWith("+++");
+                      const isDel = ln.startsWith("-") && !ln.startsWith("---");
+                      const isHunk = ln.startsWith("@@");
+                      return div()
+                        .w_full()
+                        .px(10)
+                        .py(1)
+                        .when(isAdd, (e) => e.bg(PAPER.okTint))
+                        .when(isDel, (e) => e.bg(PAPER.dangerTint))
+                        .when(isHunk, (e) => e.bg(PAPER.accentTint))
+                        .font_family(MONO)
+                        .text_size(11.5)
+                        .text_color(isAdd ? PAPER.ok : isDel ? PAPER.danger : isHunk ? PAPER.accent : PAPER.inkSoft)
+                        .child(ln || " ");
+                    })
+                  )
+              : div().text_size(12.5).text_color(PAPER.stone).child("Diff içeriği boş.")
           )
         );
     }
 
-    case "audit_findings":
-      return v_flex()
-        .w_full()
-        .gap(8)
-        .child(slideHeading(block.title || s.findingsTitle, div().text_size(12).text_color(PAPER.stone).child(`${(block.findings || []).length} bulgu`)))
+    case "audit_findings": {
+      const findings = block.findings || block.items || [];
+      return surfaceCard()
+        .child(slideHeading(block.title || s.findingsTitle, div().text_size(12).text_color(PAPER.stone).child(`${findings.length} bulgu`), "shield-check"))
         .child(hairline())
         .children(
-          (block.findings || []).map((f) =>
+          findings.map((f, idx) =>
             v_flex()
-              .py(9)
+              .py(8)
               .gap(4)
               .child(
                 h_flex()
@@ -1305,12 +1420,13 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                   .when(Boolean(f.id), (el) => el.child(div().font_family(MONO).text_size(11.5).text_color(PAPER.stone).child(String(f.id))))
                   .child(div().text_size(11.5).font_semibold().text_color(semanticInk(f.severity || "ORTA")).child(String(f.severity || "Orta")))
                   .child(div().text_size(11.5).font_medium().text_color(semanticInk(f.status || "KAPANDI")).child(String(f.status || "Kapandı")))
-                  .child(div().flex_1().min_w(160).text_size(13.5).font_semibold().text_color(PAPER.ink).child(String(f.title || "")))
+                  .child(div().flex_1().min_w(160).text_size(13.5).font_semibold().text_color(PAPER.ink).child(String(f.title || f.label || itemText(f))))
               )
-              .when(Boolean(f.fix), (el) => el.child(div().text_size(12.5).text_color(PAPER.inkSoft).child(String(f.fix))))
-              .child(hairline())
+              .when(Boolean(f.fix || f.detail), (el) => el.child(div().text_size(12.5).text_color(PAPER.inkSoft).child(String(f.fix || f.detail))))
+              .when(idx < findings.length - 1, (el) => el.child(div().pt(6).child(hairline())))
           )
         );
+    }
 
     case "security_scorecard":
       return v_flex()
@@ -1388,22 +1504,24 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
           )
         );
 
-    case "assumptions_list":
-      return v_flex()
-        .w_full()
-        .gap(6)
+    case "assumptions_list": {
+      const items = block.items || block.assumptions || [];
+      return surfaceCard()
         .child(subHeading(block.title || s.assumpTitle))
         .child(hairline())
         .children(
-          (block.items || []).map((a) =>
-            v_flex()
+          items.map((a, idx) => {
+            const text = typeof a === "string" ? a : (a.assumption || a.title || itemText(a));
+            const revert = typeof a === "object" ? (a.revert || a.undo || "") : "";
+            return v_flex()
               .py(7)
               .gap(2)
-              .child(div().text_size(13).text_color(PAPER.ink).child(String(a.assumption || "")))
-              .when(Boolean(a.revert), (el) => el.child(div().text_size(12).text_color(PAPER.stone).child(`Geri almak için: ${a.revert}`)))
-              .child(hairline())
-          )
+              .child(div().text_size(13).text_color(PAPER.ink).child(String(text)))
+              .when(Boolean(revert), (el) => el.child(div().text_size(12).text_color(PAPER.stone).child(`Geri almak için: ${revert}`)))
+              .when(idx < items.length - 1, (el) => el.child(div().pt(5).child(hairline())));
+          })
         );
+    }
 
     case "risk_callout":
       return v_flex()
@@ -1435,14 +1553,13 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
         )
         .when(Boolean(block.rollback), (el) => el.child(div().font_family(MONO).text_size(11).text_color(PAPER.faint).child(`Geri alma: ${block.rollback}`)));
 
-    case "timeline":
-      return v_flex()
-        .w_full()
-        .gap(6)
-        .child(subHeading(block.title || "Zaman çizelgesi"))
+    case "timeline": {
+      const events = block.events || block.items || block.steps || [];
+      return surfaceCard()
+        .child(slideHeading(block.title || "Zaman çizelgesi", null, "clock"))
         .child(hairline())
         .children(
-          (block.events || []).map((ev) =>
+          events.map((ev) =>
             h_flex()
               .py(6)
               .gap(12)
@@ -1453,18 +1570,21 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                   .flex_1()
                   .min_w(0)
                   .gap(2)
-                  .child(div().text_size(13.5).font_medium().text_color(PAPER.ink).child(String(ev.title || "")))
-                  .when(Boolean(ev.detail), (el) => el.child(div().text_size(12).text_color(PAPER.stone).child(String(ev.detail))))
+                  .child(div().text_size(13.5).font_medium().text_color(PAPER.ink).child(String(ev.title || ev.label || itemText(ev))))
+                  .when(Boolean(ev.detail || ev.summary), (el) => el.child(div().text_size(12).text_color(PAPER.stone).child(String(ev.detail || ev.summary))))
               )
           )
         );
+    }
 
-    case "live_links":
+    case "live_links": {
+      const links = block.links || block.items || [];
       return h_flex()
         .w_full()
         .flex_wrap()
         .gap(12)
-        .children((block.links || []).map((l, idx) => textAction(l.label || l.url, `${keyPrefix}-lnk-${idx}`, () => { exec("open", [l.url]).catch(() => {}); }, { color: PAPER.accent })));
+        .children(links.map((l, idx) => textAction(l.label || l.title || l.url, `${keyPrefix}-lnk-${idx}`, () => { exec("open", [l.url]).catch(() => {}); }, { color: PAPER.accent, iconRight: "external-link", iconSize: 11 })));
+    }
 
     case "next_actions_picker": {
       const items = block.items || [];
@@ -2161,18 +2281,15 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
             .overflow_hidden()
             .cursor_pointer()
             .on_click(() => { if (rel) view.openLightbox([{ rel, caption: block.caption || block.title || "" }], 0); })
-            .child(rel ? image(rel).w_full().h(hPx - 16) : div().text_size(12.5).text_color(PAPER.stone).child(s.preloading))
+            .child(rel ? image(rel).w_full().h(hPx - 16) : mediaPlaceholder(view, block.path, s))
         )
         .when(pins.length > 0, (el) =>
           el.child(
-            h_flex()
-              .w_full()
-              .flex_wrap()
-              .gap(8)
-              .children(pins.map((p, idx) =>
+            cardGrid(
+              pins.map((p, idx) =>
                 h_flex()
                   .flex_1()
-                  .min_w(180)
+                  .min_w(0)
                   .p(9)
                   .rounded(7)
                   .bg(PAPER.surfaceHigh)
@@ -2186,20 +2303,25 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                       .flex_1()
                       .min_w(0)
                       .gap(2)
-                      .child(div().text_size(12.5).font_semibold().text_color(PAPER.ink).child(String(p.label || "")))
-                      .when(Boolean(p.detail), (e) => e.child(div().text_size(11.5).text_color(PAPER.stone).child(String(p.detail))))
+                      .child(div().text_size(12.5).font_semibold().text_color(PAPER.ink).child(String(p.label || p.title || "")))
+                      .when(Boolean(p.detail || p.text), (e) => e.child(div().text_size(11.5).text_color(PAPER.stone).child(String(p.detail || p.text))))
                   )
-              ))
+              ),
+              pins.length === 4 ? 2 : null,
+              8
+            )
           )
         );
     }
 
-    case "qa_accordion":
+    case "qa_accordion": {
+      const qaItems = block.items || block.questions || [];
       return surfaceCard()
         .child(slideHeading(block.title || "Akla takılanlar", null, "help-circle"))
-        .children((block.items || []).map((qa, idx) => {
+        .children(qaItems.map((qa, idx) => {
           const qid = `${keyPrefix}-qa-${idx}`;
-          const expanded = view.expandedIds.has(qid);
+          const defaultOpen = qaItems.length <= 3 || idx === 0;
+          const expanded = view.isExpanded(qid, defaultOpen);
           return v_flex()
             .w_full()
             .child(
@@ -2212,16 +2334,19 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                 .items_center()
                 .cursor_pointer()
                 .hover((st) => st.bg(PAPER.surface))
-                .on_click((_e, c2) => { view.toggleExpand(qid); c2.notify(); })
+                .on_click((_e, c2) => { view.toggleExpand(qid, defaultOpen); c2.notify(); })
                 .child(ic("message-circle", 14, PAPER.accent))
-                .child(div().flex_1().min_w(0).text_size(13).font_semibold().text_color(PAPER.ink).child(String(qa.q || "")))
+                .child(div().flex_1().min_w(0).text_size(13).font_semibold().text_color(PAPER.ink).child(String(qa.q || qa.question || "")))
                 .child(div().text_size(11.5).text_color(PAPER.faint).child(expanded ? "Gizle" : "Aç"))
             )
-            .when(expanded, (e) => e.child(div().pb(10).pl(26).text_size(12.5).text_color(PAPER.inkSoft).child(String(qa.a || ""))))
-            .child(hairline());
+            .when(expanded, (e) => e.child(div().pb(10).pl(26).text_size(12.5).line_height("18px").text_color(PAPER.inkSoft).child(String(qa.a || qa.answer || ""))))
+            .when(idx < qaItems.length - 1, (e) => e.child(hairline()));
         }));
+    }
 
-    case "custom_html":
+    case "custom_html": {
+      const hasFallback = Boolean(block.fallback_summary) || (Array.isArray(block.fallback_bullets) && block.fallback_bullets.length > 0);
+      const autoText = !hasFallback ? stripHtmlPreview(block.html) : "";
       return surfaceCard()
         .child(
           slideHeading(
@@ -2230,19 +2355,38 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
             "sparkles"
           )
         )
-        .when(Boolean(block.fallback_summary), (e) => e.child(div().text_size(13.5).text_color(PAPER.inkSoft).child(String(block.fallback_summary))))
+        .when(Boolean(block.fallback_summary), (e) => e.child(div().text_size(13.5).line_height("20px").text_color(PAPER.inkSoft).child(String(block.fallback_summary))))
         .when(Array.isArray(block.fallback_bullets) && block.fallback_bullets.length > 0, (e) =>
           e.child(
             v_flex()
               .gap(5)
               .children(block.fallback_bullets.map((line) =>
-                h_flex().gap(8).items_start().child(div().mt(3).child(ic("arrow-right", 12, PAPER.accent))).child(boldLeadText(line, PAPER.inkSoft, 13))
+                h_flex().gap(8).items_start().child(div().mt(3).child(ic("arrow-right", 12, PAPER.accent))).child(boldLeadText(itemText(line), PAPER.inkSoft, 13))
               ))
           )
         )
+        .when(Boolean(autoText), (e) => e.child(div().p(10).rounded(6).bg(PAPER.bg).border_1().border_color(PAPER.rule).text_size(12.5).line_height("18px").text_color(PAPER.inkSoft).child(autoText)))
         .child(div().text_size(11.5).text_color(PAPER.stone).child("Bu kartta özel HTML/SVG sahne var — tam interaktif görünüm için yukarıdan Tarayıcıda aç'a tıkla."));
+    }
 
-    default:
-      return null;
+    default: {
+      // Universal Graceful Fallback Card — NEVER return null or leave a blank slide on unknown block types!
+      const title = block.title || block.headline || block.name || String(t).replace(/_/g, " ");
+      const summary = block.summary || block.body || block.text || block.detail || block.quote || "";
+      const rawArr = block.items || block.rows || block.bullets || block.files || block.entries || block.lines || [];
+      const lines = Array.isArray(rawArr) ? rawArr.map(itemText).filter(Boolean).slice(0, 12) : [];
+      return surfaceCard()
+        .child(slideHeading(title, null, "layers"))
+        .when(Boolean(summary), (e) => e.child(div().text_size(13).line_height("19px").text_color(PAPER.inkSoft).child(String(summary))))
+        .when(lines.length > 0, (e) =>
+          e.child(
+            v_flex()
+              .gap(5)
+              .children(lines.map((ln) =>
+                h_flex().gap(8).items_start().child(div().mt(3).child(ic("arrow-right", 12, PAPER.accent))).child(boldLeadText(ln, PAPER.inkSoft, 13))
+              ))
+          )
+        );
+    }
   }
 }

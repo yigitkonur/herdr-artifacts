@@ -185,37 +185,44 @@ function renderBlock(b, ctx, opts = {}) {
     case "git_delivery":
       return `<section class="block">${renderQuietGit(b)}</section>`;
 
-    case "bluf_summary":
+    case "bluf_summary": {
+      const bullets = (b.bullets || b.items || b.points || []).map((v) => typeof v === "string" ? v : (v?.title || v?.text || "")).filter(Boolean);
+      const headline = b.headline || b.summary || b.text || "";
       return `<section class="block">
-        ${b.headline && !opts.hideHeadline ? `<p class="lead-strong">${esc(b.headline)}</p>` : ""}
-        ${Array.isArray(b.bullets) && b.bullets.length ? `<ul class="dash-list">${b.bullets.slice(0, 4).map((x) => `<li><span class="dash-ic">${svgIcon("arrow-right", 13)}</span><span>${boldLeadHtml(x)}</span></li>`).join("")}</ul>` : ""}
+        ${headline && !opts.hideHeadline ? `<p class="lead-strong">${esc(headline)}</p>` : ""}
+        ${bullets.length ? `<ul class="dash-list">${bullets.slice(0, 5).map((x) => `<li><span class="dash-ic">${svgIcon("arrow-right", 13)}</span><span>${boldLeadHtml(x)}</span></li>`).join("")}</ul>` : ""}
       </section>`;
+    }
 
-    case "kpi_strip":
-      return `<section class="block kpi-card">${(b.items || []).map((k) => `
+    case "kpi_strip": {
+      const items = b.items || b.metrics || b.kpis || [];
+      return `<section class="block kpi-card">${items.map((k) => `
         <div class="kpi-item">
-          <div class="kpi-num ${toneClass(k.tone || "ink")}">${esc(k.value)}</div>
-          <div class="kpi-label">${esc(k.label)}</div>
-          ${k.hint ? `<div class="kpi-hint">${esc(k.hint)}</div>` : ""}
+          <div class="kpi-num ${toneClass(k.tone || "ink")}">${esc(k.value ?? k.number ?? "")}</div>
+          <div class="kpi-label">${esc(k.label || k.title || "")}</div>
+          ${k.hint || k.detail ? `<div class="kpi-hint">${esc(k.hint || k.detail)}</div>` : ""}
         </div>`).join("")}</section>`;
+    }
 
     case "proof_matrix": {
-      const rows = b.rows || [];
-      const pass = rows.filter((r) => normRes(r.result) === "PASS").length;
+      const rows = b.rows || b.items || [];
+      const pass = rows.filter((r) => normRes(r.result || r.status) === "PASS").length;
       return `<section class="block surface-card">
         <div class="sec-head">
           <h2 class="serif-h2 with-ic">${svgIcon("shield-check", 18, "tone-ok")}${esc(b.title || "Kanıtlananlar")}</h2>
           <span class="badge ${pass === rows.length ? "badge-ok" : "badge-warn"}">${pass} / ${rows.length} geçti</span>
         </div>
         <div class="hairline-list">${rows.map((r) => {
-          const res = normRes(r.result);
+          const res = normRes(r.result || r.status);
           const ic = res === "PASS" ? "circle-check" : res === "FAIL" ? "x-circle" : "alert-triangle";
           const cls = res === "PASS" ? "tone-ok" : res === "FAIL" ? "tone-danger" : "tone-warn";
+          const claim = r.claim || r.title || r.label || r.check || "";
+          const evidence = r.evidence || r.detail || r.proof || "";
           return `<div class="row-item">
             <span class="row-mark ${cls}">${svgIcon(ic, 16)}</span>
             <div class="grow">
-              <div class="row-title">${esc(r.claim)}</div>
-              ${r.evidence ? `<div class="row-sub mono-hint">${esc(r.evidence)}</div>` : ""}
+              <div class="row-title">${esc(claim)}</div>
+              ${evidence ? `<div class="row-sub mono-hint">${esc(evidence)}</div>` : ""}
             </div>
           </div>`;
         }).join("")}</div>
@@ -223,7 +230,15 @@ function renderBlock(b, ctx, opts = {}) {
     }
 
     case "unverified_gaps": {
-      const items = (b.items || []).filter(Boolean);
+      const items = (b.items || b.gaps || []).map((v) => {
+        if (typeof v === "string") return v;
+        if (v && typeof v === "object") {
+          const h = v.title || v.item || v.label || "";
+          const t = v.detail || v.reason || v.text || "";
+          return h && t ? `${h}: ${t}` : (h || t);
+        }
+        return "";
+      }).filter(Boolean);
       if (!items.length) {
         return `<section class="block callout callout-ok">
           <div class="callout-head"><span class="with-ic strong">${svgIcon("circle-check", 16, "tone-ok")}${esc(b.title || "Kanıtlanamayanlar")}</span><span class="badge badge-ok">Açık nokta yok</span></div>
@@ -236,24 +251,37 @@ function renderBlock(b, ctx, opts = {}) {
       </section>`;
     }
 
-    case "check_suite":
+    case "check_suite": {
+      const checks = b.checks || b.items || b.tests || [];
       return `<section class="block surface-card">
         <div class="sec-head"><h2 class="serif-h2 with-ic">${svgIcon("list-checks", 18, "accent")}${esc(b.title || "Otomatik kontroller")}</h2></div>
-        <ui-accordion multiple>
-          ${(b.checks || []).map((c, idx) => `
-            <ui-accordion-item value="chk-${idx}">
-              <ui-accordion-trigger class="ui-acc-btn">
-                <span class="${c.result === "PASS" ? "tone-ok" : "tone-danger"}">${svgIcon(c.result === "PASS" ? "circle-check" : "x-circle", 15)}</span>
-                <span class="grow strong">${esc(c.name)}</span>
+        <div class="details-stack">
+          ${checks.map((c, idx) => {
+            const st = normRes(c.result || c.status);
+            const hasDetail = Boolean(c.command || c.output);
+            const openAttr = hasDetail && (st !== "PASS" || (checks.length <= 2 && idx === 0)) ? " open" : "";
+            if (!hasDetail) {
+              return `<div class="ui-acc-btn" style="cursor:default">
+                <span class="${st === "PASS" ? "tone-ok" : "tone-danger"}">${svgIcon(st === "PASS" ? "circle-check" : "x-circle", 15)}</span>
+                <span class="grow strong">${esc(c.name || c.title || c.label || "")}</span>
                 <span class="stone mono small">${esc(c.duration || "")}</span>
-              </ui-accordion-trigger>
-              <ui-accordion-content class="ui-acc-panel">
+              </div>`;
+            }
+            return `<details class="ui-details"${openAttr}>
+              <summary class="ui-acc-btn">
+                <span class="${st === "PASS" ? "tone-ok" : "tone-danger"}">${svgIcon(st === "PASS" ? "circle-check" : "x-circle", 15)}</span>
+                <span class="grow strong">${esc(c.name || c.title || c.label || "")}</span>
+                <span class="stone mono small">${esc(c.duration || "")}</span>
+              </summary>
+              <div class="ui-acc-panel">
                 ${c.command ? `<div class="mono small stone">$ ${esc(c.command)}</div>` : ""}
                 ${c.output ? `<pre class="code-strip">${esc(c.output)}</pre>` : ""}
-              </ui-accordion-content>
-            </ui-accordion-item>`).join("")}
-        </ui-accordion>
+              </div>
+            </details>`;
+          }).join("")}
+        </div>
       </section>`;
+    }
 
     case "command_receipt":
       return `<section class="block surface-card">
@@ -625,20 +653,24 @@ function renderBlock(b, ctx, opts = {}) {
         ${renderTreeNodes(b.nodes || [])}
       </section>`;
 
-    case "qa_accordion":
+    case "qa_accordion": {
+      const qaItems = b.items || b.questions || [];
       return `<section class="block surface-card">
         <div class="sec-head"><h2 class="serif-h2 with-ic">${svgIcon("help-circle", 18, "accent")}${esc(b.title || "Akla takılanlar")}</h2></div>
-        <ui-accordion multiple>
-          ${(b.items || []).map((qa, idx) => `
-            <ui-accordion-item value="qa-${idx}">
-              <ui-accordion-trigger class="ui-acc-btn">
+        <div class="details-stack">
+          ${qaItems.map((qa, idx) => {
+            const openAttr = qaItems.length <= 3 || idx === 0 ? " open" : "";
+            return `<details class="ui-details"${openAttr}>
+              <summary class="ui-acc-btn">
                 <span class="accent">${svgIcon("message-circle", 15)}</span>
-                <span class="grow strong">${esc(qa.q || "")}</span>
-              </ui-accordion-trigger>
-              <ui-accordion-content class="ui-acc-panel"><div class="qa-ans">${esc(qa.a || "")}</div></ui-accordion-content>
-            </ui-accordion-item>`).join("")}
-        </ui-accordion>
+                <span class="grow strong">${esc(qa.q || qa.question || "")}</span>
+              </summary>
+              <div class="ui-acc-panel"><div class="qa-ans">${esc(qa.a || qa.answer || "")}</div></div>
+            </details>`;
+          }).join("")}
+        </div>
       </section>`;
+    }
 
     case "custom_html":
       return `<section class="block wide-stage custom-stage">
@@ -647,42 +679,51 @@ function renderBlock(b, ctx, opts = {}) {
         <div class="custom-html-body">${String(b.html || "")}</div>
       </section>`;
 
-    case "file_changes":
+    case "file_changes": {
+      const files = b.files || b.items || b.changes || [];
+      const totalAdd = files.reduce((acc, f) => acc + (Number(f.added) || 0), 0);
+      const totalDel = files.reduce((acc, f) => acc + (Number(f.removed) || 0), 0);
       return `<section class="block surface-card">
-        <ui-collapsible>
-          <ui-collapsible-trigger class="ui-acc-btn">
-            <span class="stone">${svgIcon("file-code", 15)}</span>
-            <span class="strong grow">Değişen dosyalar (${(b.files || []).length})</span>
-            <span class="stone small">Göster</span>
-          </ui-collapsible-trigger>
-          <ui-collapsible-content class="ui-acc-panel">
-            <div class="hairline-list">${(b.files || []).map((f) => `
-              <div class="file-line">
-                <span class="mono small grow">${esc(f.path)}</span>
+        <details class="ui-details" open>
+          <summary class="ui-acc-btn">
+            <span class="accent">${svgIcon("file-code", 16)}</span>
+            <span class="serif-h2 grow" style="font-size:18px">${esc(b.title || `Değişen dosyalar (${files.length})`)}</span>
+            ${totalAdd > 0 || totalDel > 0 ? `<span class="badge mono"><span class="tone-ok">+${totalAdd}</span> <span class="tone-danger">-${totalDel}</span></span>` : ""}
+          </summary>
+          <div class="ui-acc-panel">
+            <div class="hairline-list">${files.map((f) => {
+              const fPath = typeof f === "string" ? f : (f.path || f.file || f.name || "");
+              const fWhy = typeof f === "object" ? (f.why || f.reason || f.summary || f.note || "") : "";
+              return `<div class="file-line">
+                <span class="mono small strong grow">${esc(fPath)}</span>
                 <span class="mono small tone-ok">+${esc(f.added ?? 0)}</span>
                 <span class="mono small tone-danger">-${esc(f.removed ?? 0)}</span>
-                ${f.why ? `<div class="row-sub full">${esc(f.why)}</div>` : ""}
-              </div>`).join("")}</div>
-          </ui-collapsible-content>
-        </ui-collapsible>
+                ${fWhy ? `<div class="row-sub full">${esc(fWhy)}</div>` : ""}
+              </div>`;
+            }).join("")}</div>
+          </div>
+        </details>
       </section>`;
+    }
 
-    case "key_diff":
+    case "key_diff": {
+      const diffText = String(b.diff || b.patch || b.code || b.content || "");
+      const diffFile = b.file || b.path || "";
       return `<section class="block surface-card">
-        <ui-collapsible>
-          <ui-collapsible-trigger class="ui-acc-btn">
-            <span class="stone">${svgIcon("file-code", 15)}</span>
-            <span class="strong grow">${esc(b.title || "Kritik fark")}${b.file ? ` (${esc(b.file)})` : ""}</span>
-            <span class="stone small">Aç</span>
-          </ui-collapsible-trigger>
-          <ui-collapsible-content class="ui-acc-panel">
+        <details class="ui-details" open>
+          <summary class="ui-acc-btn">
+            <span class="accent">${svgIcon("file-code", 16)}</span>
+            <span class="serif-h2 grow" style="font-size:18px">${esc(b.title || "Kritik fark")}${diffFile ? ` (${esc(diffFile)})` : ""}</span>
+          </summary>
+          <div class="ui-acc-panel">
             <div class="diff-wrap">
-              <button type="button" class="text-btn diff-copy with-ic" data-copy="${esc(b.diff || "")}">${svgIcon("copy", 12)}Kopyala</button>
-              <pre class="code-strip diff-code">${renderColoredDiff(b.diff)}</pre>
+              <button type="button" class="text-btn diff-copy with-ic" data-copy="${esc(diffText)}">${svgIcon("copy", 12)}Kopyala</button>
+              <pre class="code-strip diff-code">${renderColoredDiff(diffText)}</pre>
             </div>
-          </ui-collapsible-content>
-        </ui-collapsible>
+          </div>
+        </details>
       </section>`;
+    }
 
     case "audit_findings":
       return `<section class="block surface-card">
@@ -789,9 +830,34 @@ function renderBlock(b, ctx, opts = {}) {
     case "artifact_notes":
       return `<section class="block surface-card"><div class="sec-head"><h2 class="serif-h2">${esc(b.title || "Ek gözlemler")}</h2></div><ul class="dash-list">${(b.items || []).map((n) => `<li><span class="dash-ic">${svgIcon("arrow-right", 13)}</span><span>${esc(n)}</span></li>`).join("")}</ul></section>`;
 
-    default:
-      return "";
+    default: {
+      // Universal Graceful Fallback Card — never leave a blank slide on unknown block types!
+      const title = b.title || b.headline || b.name || String(b.type || "İçerik").replace(/_/g, " ");
+      const summary = b.summary || b.body || b.text || b.detail || b.quote || "";
+      const rawArr = b.items || b.rows || b.bullets || b.files || b.entries || b.lines || [];
+      const lines = Array.isArray(rawArr) ? rawArr.map((v) => typeof v === "string" ? v : (v?.title || v?.label || v?.claim || v?.path || JSON.stringify(v))).filter(Boolean).slice(0, 12) : [];
+      return `<section class="block surface-card">
+        <div class="sec-head"><h2 class="serif-h2 with-ic">${svgIcon("layers", 17, "accent")}${esc(title)}</h2></div>
+        ${summary ? `<p class="row-sub" style="font-size:13.5px;color:var(--ui-foreground)">${esc(summary)}</p>` : ""}
+        ${lines.length ? `<ul class="dash-list">${lines.map((ln) => `<li><span class="dash-ic">${svgIcon("arrow-right", 13)}</span><span>${boldLeadHtml(ln)}</span></li>`).join("")}</ul>` : ""}
+      </section>`;
+    }
   }
+}
+
+const BLOCK_TYPE_ALIASES = {
+  code_diff: "key_diff", diff: "key_diff", files: "file_changes", changed_files: "file_changes",
+  summary: "bluf_summary", bullets: "bluf_summary", kpis: "kpi_strip", metrics: "kpi_strip",
+  table: "comparison_table", cards: "bento_cards", steps: "flow_diagram", flow: "flow_diagram",
+  links: "link_cards", notes: "artifact_notes", quote: "callout_quote", callout: "callout_quote",
+  faq: "qa_accordion", qa: "qa_accordion", next_actions: "next_actions_picker", actions: "next_actions_picker",
+  gaps: "unverified_gaps", proof: "proof_matrix", checks: "check_suite", checklist: "check_suite"
+};
+
+function normalizeBlockAlias(b) {
+  if (!b || typeof b !== "object" || typeof b.type !== "string") return b;
+  const mapped = BLOCK_TYPE_ALIASES[b.type.trim().toLowerCase()];
+  return mapped ? { ...b, type: mapped } : b;
 }
 
 function autoBucketFlatBlocks(blocks) {
@@ -820,26 +886,26 @@ function autoBucketFlatBlocks(blocks) {
 function normalizeCardsForRender(artifact) {
   const raw = Array.isArray(artifact?.cards) ? artifact.cards : [];
   if (raw.length === 0 && Array.isArray(artifact?.blocks) && artifact.blocks.length > 0) {
-    return autoBucketFlatBlocks(artifact.blocks);
+    return autoBucketFlatBlocks(artifact.blocks.map(normalizeBlockAlias));
   }
   const hasFlat = raw.some((c) => c && typeof c === "object" && typeof c.type === "string" && !Array.isArray(c.blocks));
   if (!hasFlat) {
     return raw
       .filter((c) => c && Array.isArray(c.blocks) && c.blocks.length > 0)
-      .map((c, i) => ({ id: c.id || `card-${i + 1}`, label: c.label || (i === 0 ? "Özet" : `Kart ${i + 1}`), blocks: c.blocks }));
+      .map((c, i) => ({ id: c.id || `card-${i + 1}`, label: c.label || (i === 0 ? "Özet" : `Kart ${i + 1}`), blocks: c.blocks.map(normalizeBlockAlias) }));
   }
   const proper = [];
   const flat = [];
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
-    if (Array.isArray(item.blocks)) proper.push(item);
+    if (Array.isArray(item.blocks)) proper.push({ ...item, blocks: item.blocks.map(normalizeBlockAlias) });
     else if (typeof item.type === "string") {
       if (item.type === "git_delivery") {
         const { type: _t, ...g } = item;
         artifact.git = artifact.git ? { ...g, ...artifact.git, pr_url: artifact.git.pr_url || g.pr_url || null, deploy_url: artifact.git.deploy_url || g.deploy_url || null } : g;
         continue;
       }
-      flat.push(item);
+      flat.push(normalizeBlockAlias(item));
     }
   }
   return [...proper, ...autoBucketFlatBlocks(flat)];
@@ -1278,11 +1344,17 @@ export function renderArtifactHtml(artifact, opts = {}) {
     .custom-html-body .cx-bar > span { display: block; height: 100%; border-radius: 99px; background: var(--accent); }
     .custom-html-body .serif { font-family: var(--serif); }
 
+    .details-stack { display: flex; flex-direction: column; gap: 2px; }
+    .ui-details > summary { list-style: none; }
+    .ui-details > summary::-webkit-details-marker { display: none; }
     .ui-acc-btn {
       width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 4px;
       background: transparent; border: 0; border-bottom: 1px solid var(--ui-border);
       cursor: pointer; font: inherit; color: inherit; text-align: left;
     }
+    .ui-details[open] > .ui-acc-btn { border-bottom-color: var(--ui-border); }
+    .ui-details:not([open]) > .ui-acc-btn::after { content: "Göster"; font-size: 11.5px; color: var(--ui-muted-foreground); margin-left: auto; }
+    .ui-details[open] > .ui-acc-btn::after { content: "Gizle"; font-size: 11.5px; color: var(--ui-muted-foreground); margin-left: auto; }
     .ui-acc-panel { padding: 10px 4px; }
     .qa-ans { font-size: 13.5px; color: #3e3830; line-height: 1.6; }
 

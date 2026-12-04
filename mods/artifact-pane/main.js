@@ -47,11 +47,44 @@ function autoBucketFlatBlocks(blocks) {
   return Object.values(buckets).filter((c) => c.blocks.length > 0);
 }
 
+const BLOCK_TYPE_ALIASES = {
+  code_diff: "key_diff",
+  diff: "key_diff",
+  files: "file_changes",
+  changed_files: "file_changes",
+  summary: "bluf_summary",
+  bullets: "bluf_summary",
+  kpis: "kpi_strip",
+  metrics: "kpi_strip",
+  table: "comparison_table",
+  cards: "bento_cards",
+  steps: "flow_diagram",
+  flow: "flow_diagram",
+  links: "link_cards",
+  notes: "artifact_notes",
+  quote: "callout_quote",
+  callout: "callout_quote",
+  faq: "qa_accordion",
+  qa: "qa_accordion",
+  next_actions: "next_actions_picker",
+  actions: "next_actions_picker",
+  gaps: "unverified_gaps",
+  proof: "proof_matrix",
+  checks: "check_suite",
+  checklist: "check_suite"
+};
+
+function normalizeBlockType(b) {
+  if (!b || typeof b !== "object" || typeof b.type !== "string") return b;
+  const mapped = BLOCK_TYPE_ALIASES[b.type.trim().toLowerCase()];
+  return mapped ? { ...b, type: mapped } : b;
+}
+
 function normalizeParsedArtifact(parsed) {
   if (!parsed || typeof parsed !== "object") return parsed;
   const raw = Array.isArray(parsed.cards) ? parsed.cards : [];
   if (raw.length === 0 && Array.isArray(parsed.blocks) && parsed.blocks.length > 0) {
-    parsed.cards = autoBucketFlatBlocks(parsed.blocks);
+    parsed.cards = autoBucketFlatBlocks(parsed.blocks.map(normalizeBlockType));
     return parsed;
   }
   const hasFlat = raw.some((c) => c && typeof c === "object" && typeof c.type === "string" && !Array.isArray(c.blocks));
@@ -60,14 +93,15 @@ function normalizeParsedArtifact(parsed) {
     const flat = [];
     for (const item of raw) {
       if (!item || typeof item !== "object") continue;
-      if (Array.isArray(item.blocks)) proper.push(item);
-      else if (typeof item.type === "string") {
+      if (Array.isArray(item.blocks)) {
+        proper.push({ ...item, blocks: item.blocks.map(normalizeBlockType) });
+      } else if (typeof item.type === "string") {
         if (item.type === "git_delivery") {
           const { type: _t, ...g } = item;
           parsed.git = parsed.git ? { ...g, ...parsed.git, pr_url: parsed.git.pr_url || g.pr_url || null, deploy_url: parsed.git.deploy_url || g.deploy_url || null } : g;
           continue;
         }
-        flat.push(item);
+        flat.push(normalizeBlockType(item));
       }
     }
     parsed.cards = [...proper, ...autoBucketFlatBlocks(flat)];
@@ -77,7 +111,7 @@ function normalizeParsedArtifact(parsed) {
       .map((c, i) => ({
         id: c.id || `card-${i + 1}`,
         label: c.label || (i === 0 ? "Özet" : `Kart ${i + 1}`),
-        blocks: c.blocks
+        blocks: c.blocks.map(normalizeBlockType)
       }));
   }
   return parsed;
@@ -180,7 +214,8 @@ export default class ArtifactPane extends View {
     this.scrubIndex = {};
     this.baMode = {};
     this.baFlip = {};
-    this.expandedIds = new Set();
+    this.expandOverrides = new Map();
+    this.mediaLoading = false;
     this.selectedActions = new Set();
     this.hoveredAction = null;
     this.sharing = false;
@@ -298,9 +333,14 @@ export default class ArtifactPane extends View {
     return this.baseDir ? `${this.baseDir}/${relPath}` : relPath;
   }
 
-  toggleExpand(id) {
-    if (this.expandedIds.has(id)) this.expandedIds.delete(id);
-    else this.expandedIds.add(id);
+  isExpanded(id, defaultOpen = false) {
+    if (this.expandOverrides.has(id)) return Boolean(this.expandOverrides.get(id));
+    return Boolean(defaultOpen);
+  }
+
+  toggleExpand(id, defaultOpen = false) {
+    const cur = this.isExpanded(id, defaultOpen);
+    this.expandOverrides.set(id, !cur);
   }
 
   openLightbox(images, index = 0) {
@@ -329,7 +369,8 @@ export default class ArtifactPane extends View {
     this.scrubIndex = {};
     this.baMode = {};
     this.baFlip = {};
-    this.expandedIds.clear();
+    this.expandOverrides.clear();
+    this.mediaLoading = false;
     this.selectedActions.clear();
     this.hoveredAction = null;
     if (this.nextNoteInput) this.nextNoteInput.set_value("");
@@ -363,58 +404,69 @@ export default class ArtifactPane extends View {
 
   async preloadAllMedia(cx, seq) {
     const refs = collectMediaRefs(this.artifact);
-    if (refs.length === 0) return;
-    const cacheKey = SAFE_KEY(`${this.on || "local"}-${this.artifact?.id || this.manifestPath}`);
-    const relDir = `data/artifact-cache/${cacheKey}`;
-    const absDir = `${appHome()}/${relDir}`;
-    await exec("mkdir", ["-p", absDir]);
-    if (seq !== this._loadSeq) return;
-
-    if (!this.on) {
-      const script = `
-        dst="$1"; shift
-        for pair in "$@"; do
-          src="\${pair%%|*}"
-          name="\${pair#*|}"
-          if [ -f "$src" ]; then
-            [ ! -f "$dst/$name" ] && cp "$src" "$dst/$name"
-            printf '%s\n' "$name"
-          fi
-        done
-      `;
-      const pairs = refs.map((r, i) => ({
-        r,
-        src: this.resolveAssetPath(r),
-        name: `${String(i + 1).padStart(3, "0")}-${SAFE_KEY(r.split("/").pop())}`
-      }));
-      const cpRes = await exec("sh", ["-c", script, "art-cp", absDir, ...pairs.map((p) => `${p.src}|${p.name}`)]);
-      if (seq !== this._loadSeq) return;
-      const present = new Set(String(cpRes.stdout || "").split("\n").map((s) => s.trim()).filter(Boolean));
-      for (const p of pairs) {
-        if (present.has(p.name)) this.mediaMap.set(p.r, `${relDir}/${p.name}`);
-      }
-      cx.notify();
+    if (refs.length === 0) {
+      this.mediaLoading = false;
       return;
     }
-
-    const batchSize = 4;
-    for (let i = 0; i < refs.length; i += batchSize) {
+    this.mediaLoading = true;
+    cx.notify();
+    try {
+      const cacheKey = SAFE_KEY(`${this.on || "local"}-${this.artifact?.id || this.manifestPath}`);
+      const relDir = `data/artifact-cache/${cacheKey}`;
+      const absDir = `${appHome()}/${relDir}`;
+      await exec("mkdir", ["-p", absDir]);
       if (seq !== this._loadSeq) return;
-      const slice = refs.slice(i, i + batchSize);
-      await Promise.all(
-        slice.map(async (r, offset) => {
-          const idx = i + offset + 1;
-          const src = this.resolveAssetPath(r);
-          const name = `${String(idx).padStart(3, "0")}-${SAFE_KEY(r.split("/").pop())}`;
-          const targetAbs = `${absDir}/${name}`;
-          const b64 = await exec("sh", ["-c", 'base64 < "$1" | tr -d "\\n"', "art-b64", src], { on: this.on });
-          if (b64.code === 0 && b64.stdout) {
-            await exec("sh", ["-c", 'printf "%s" "$1" | base64 -d > "$2"', "art-dec", b64.stdout, targetAbs]);
-            if (seq === this._loadSeq) this.mediaMap.set(r, `${relDir}/${name}`);
-          }
-        })
-      );
-      if (seq === this._loadSeq) cx.notify();
+
+      if (!this.on) {
+        const script = `
+          dst="$1"; shift
+          for pair in "$@"; do
+            src="\${pair%%|*}"
+            name="\${pair#*|}"
+            if [ -f "$src" ]; then
+              [ ! -f "$dst/$name" ] && cp "$src" "$dst/$name"
+              printf '%s\n' "$name"
+            fi
+          done
+        `;
+        const pairs = refs.map((r, i) => ({
+          r,
+          src: this.resolveAssetPath(r),
+          name: `${String(i + 1).padStart(3, "0")}-${SAFE_KEY(r.split("/").pop())}`
+        }));
+        const cpRes = await exec("sh", ["-c", script, "art-cp", absDir, ...pairs.map((p) => `${p.src}|${p.name}`)]);
+        if (seq !== this._loadSeq) return;
+        const present = new Set(String(cpRes.stdout || "").split("\n").map((s) => s.trim()).filter(Boolean));
+        for (const p of pairs) {
+          if (present.has(p.name)) this.mediaMap.set(p.r, `${relDir}/${p.name}`);
+        }
+        return;
+      }
+
+      const batchSize = 4;
+      for (let i = 0; i < refs.length; i += batchSize) {
+        if (seq !== this._loadSeq) return;
+        const slice = refs.slice(i, i + batchSize);
+        await Promise.all(
+          slice.map(async (r, offset) => {
+            const idx = i + offset + 1;
+            const src = this.resolveAssetPath(r);
+            const name = `${String(idx).padStart(3, "0")}-${SAFE_KEY(r.split("/").pop())}`;
+            const targetAbs = `${absDir}/${name}`;
+            const b64 = await exec("sh", ["-c", 'base64 < "$1" | tr -d "\\n"', "art-b64", src], { on: this.on });
+            if (b64.code === 0 && b64.stdout) {
+              await exec("sh", ["-c", 'printf "%s" "$1" | base64 -d > "$2"', "art-dec", b64.stdout, targetAbs]);
+              if (seq === this._loadSeq) this.mediaMap.set(r, `${relDir}/${name}`);
+            }
+          })
+        );
+        if (seq === this._loadSeq) cx.notify();
+      }
+    } finally {
+      if (seq === this._loadSeq) {
+        this.mediaLoading = false;
+        cx.notify();
+      }
     }
   }
 
@@ -1052,8 +1104,8 @@ export default class ArtifactPane extends View {
         const [kpi] = blocks.splice(kpiIdx, 1);
         blocks.splice(blufIdx, 0, kpi);
       }
-      // Avoid repeating deploy_url if already in git strip
-      if (this.artifact?.git?.deploy_url) {
+      // Avoid repeating deploy_url if already in git strip (never strip if it's the sole block!)
+      if (this.artifact?.git?.deploy_url && blocks.length > 1) {
         return blocks.filter((b) => b.type !== "deploy_status");
       }
       return blocks;
@@ -1366,7 +1418,24 @@ export default class ArtifactPane extends View {
                                 .when(Boolean(art.git), (e3) => e3.child(div().pt(1).child(renderQuietGitLine(art.git, this.lang))))
                             )
                           )
-                          .children(orderedBlocks.map((b, bIdx) => renderBlock(b, `s${realIdx}-b${bIdx}`, this, cx, { hideHeadline: slide.isCover })).filter(Boolean))
+                          .children((() => {
+                            const rendered = orderedBlocks
+                              .map((b, bIdx) => renderBlock(b, `s${realIdx}-b${bIdx}`, this, cx, { hideHeadline: slide.isCover, soloBlock: orderedBlocks.length === 1 }))
+                              .filter(Boolean);
+                            if (rendered.length > 0 || slide.isCover) return rendered;
+                            return [
+                              v_flex()
+                                .w_full()
+                                .p(16)
+                                .rounded(8)
+                                .bg(PAPER.surfaceHigh)
+                                .border_1()
+                                .border_color(PAPER.rule)
+                                .gap(6)
+                                .child(div().font_family(SERIF).text_size(17).font_bold().text_color(PAPER.ink).child(String(slide.label || "Kart")))
+                                .child(div().text_size(13).text_color(PAPER.stone).child("Bu slaytta gösterilecek yapılandırılmış içerik bulunamadı."))
+                            ];
+                          })())
                           // Slide 1 Trust & Human Action Cue (compact 2-row summary with Lucide icons)
                           .when(slide.isCover && Boolean(cue) && (cue.proofTotal > 0 || cue.gapCount > 0), (e2) =>
                             e2.child(
