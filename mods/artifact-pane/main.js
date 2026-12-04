@@ -8,7 +8,7 @@ import { Buffer } from "buffer";
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle } from "gpui-base";
 import {
-  appHome, checking, closeOverlay, exec, focused, home, notify, openOverlay,
+  agents, appHome, checking, closeOverlay, exec, focused, home, notify, openOverlay,
   panes, props, readTextFile, run, setShared, shared, spaces, terminals, window, writeTextFile
 } from "herdr";
 
@@ -239,6 +239,8 @@ export default class ArtifactPane extends View {
     }
 
     this.manifestPath = p.manifest || p.file || null;
+    this.isOverlay = Boolean(p.isOverlay);
+    this.overlayId = p.overlay || null;
     this.on = p.on || null;
     this.terminalAddr = p.terminal || null;
     this.tabProp = p.tab || null;
@@ -301,8 +303,9 @@ export default class ArtifactPane extends View {
     this.chatScroll = ScrollHandle.new();
 
     if (!checking()) {
+      if (this.isOverlay) this.handle.focus();
       cx.spawn(async (acx) => {
-        const latest = this.findLatestForSelf();
+        const latest = this.isOverlay ? null : this.findLatestForSelf();
         const bootManifest = latest?.manifest || this.manifestPath;
         if (latest) {
           this.on = latest.on ?? this.on;
@@ -312,7 +315,7 @@ export default class ArtifactPane extends View {
       });
       cx.timer.every(250, (acx) => {
         if (window()?.visible !== false) {
-          this.checkReload(acx);
+          if (!this.isOverlay) this.checkReload(acx);
           this.syncScrollOverflow(acx);
         }
       });
@@ -320,6 +323,9 @@ export default class ArtifactPane extends View {
   }
 
   async close() {
+    if (this.isOverlay && this.overlayId && shared("artifacts.viewerOverlay") === this.overlayId) {
+      setShared("artifacts.viewerOverlay", null);
+    }
     try { this.storyScroll?.release?.(); } catch {}
     try { this.chatScroll?.release?.(); } catch {}
     try { this.inputState?.release?.(); } catch {}
@@ -677,13 +683,11 @@ export default class ArtifactPane extends View {
       const tp = all.find((x) => x.terminal === this.terminalAddr);
       if (tp?.tab) me = all.find((x) => x.tab === tp.tab && x.mod === "artifact-pane") || null;
     }
-    if (!me) {
-      const activeSpace = spaces().find((sp) => sp.active);
-      const activeTab = activeSpace?.tabs?.find((tb) => tb.active)?.id ?? focused()?.tab ?? null;
-      if (activeTab) me = all.find((x) => x.tab === activeTab && x.mod === "artifact-pane") || null;
+    // Only fall back to focused pane when NO explicit pane/tab/terminal prop was supplied;
+    // NEVER blindly pick an arbitrary artifact-pane on another tab!
+    if (!me && !myPaneId && !this.tabProp && !this.terminalAddr) {
+      me = all.find((x) => x.mod === "artifact-pane" && x.focused) || null;
     }
-    if (!me) me = all.find((x) => x.mod === "artifact-pane" && x.focused) || null;
-    if (!me) me = all.find((x) => x.mod === "artifact-pane") || null;
     const termPane = me ? all.find((x) => x.tab === me.tab && x.terminal) : null;
     return { myPane: me, termPane };
   }
@@ -691,6 +695,26 @@ export default class ArtifactPane extends View {
   resolveTargetTerminal() {
     if (this.terminalAddr) return this.terminalAddr;
     return this.findOwnTabAndPane().termPane?.terminal || null;
+  }
+
+  recordTerminalSend(target) {
+    if (!target) return;
+    const prev = shared("artifacts.lastSentByTerminal") ?? {};
+    setShared("artifacts.lastSentByTerminal", { ...prev, [target]: Date.now() });
+  }
+
+  isLinkedTerminalBusy() {
+    if (this.isOverlay) return false;
+    if (this.isStale()) return true;
+    const addr = this.resolveTargetTerminal();
+    if (!addr) return false;
+    const lastSent = Number((shared("artifacts.lastSentByTerminal") ?? {})[addr] || 0);
+    if (lastSent > 0 && Date.now() - lastSent < 30000) return true;
+    const t = terminals().find((k) => k.address === addr);
+    if (t?.status === "working") return true;
+    const a = agents().find((x) => x.address === addr);
+    if (a?.status === "working") return true;
+    return false;
   }
 
   async sendNextActionsToTerminal(cx) {
@@ -704,11 +728,19 @@ export default class ArtifactPane extends View {
       notify({ title: s.noTerminalToast, level: "warning" });
       return;
     }
+    // Mark recent send BEFORE hc send so a fast click on sidebar ✓ or Bitir can never kill the newly-tasked tab
+    this.recordTerminalSend(target);
     const res = await sendToTerminal(target, msg);
     if (res.ok) {
+      this.recordTerminalSend(target);
       this.selectedActions.clear();
       if (this.nextNoteInput) this.nextNoteInput.set_value("");
-      notify({ title: s.sentToast, body: msg.slice(0, 90), level: "success" });
+      notify({ title: s.sentToast, body: `${msg.slice(0, 80)} · rapor kapatıldı`, level: "success" });
+      // Auto-close ONLY the artifact panel safely (markReadAndClose(false)) so the user never hits Bitir to dismiss it and kills the running agent!
+      if (!this.isOverlay) {
+        this.markReadAndClose(false);
+        return;
+      }
     } else {
       cx.write_to_clipboard(msg);
       notify({ title: "Gönderilemedi, panoya kopyalandı", body: res.error, level: "error" });
@@ -782,8 +814,10 @@ export default class ArtifactPane extends View {
       cx.notify();
       return;
     }
+    this.recordTerminalSend(target);
     const res = await sendToTerminal(target, text);
     if (res.ok) {
+      this.recordTerminalSend(target);
       msg.proposal.status = "sent";
       notify({ title: "Taslak gönderildi", body: text.slice(0, 90), level: "success" });
     } else {
@@ -849,7 +883,13 @@ export default class ArtifactPane extends View {
   }
 
   markReadAndClose(andSettle) {
-    const { myPane, termPane } = this.findOwnTabAndPane();
+    // Hard safety guard: NEVER allow Bitir/ack-finish to archive or close a tab whose agent is currently working,
+    // just received follow-up instructions, or already started a new turn!
+    const safeSettle = Boolean(andSettle) && (this.isOverlay || !this.isLinkedTerminalBusy());
+    if (andSettle && !safeSettle) {
+      notify({ title: "Sekme açık bırakıldı", body: "Ajan çalışıyor — yalnızca rapor paneli kapatıldı.", level: "info" });
+    }
+    const { myPane, termPane } = this.isOverlay ? { myPane: null, termPane: null } : this.findOwnTabAndPane();
     const hub = shared("artifacts") ?? {};
     const order = Array.isArray(hub.order) ? hub.order : Object.keys(hub.byId || {});
     const byId = { ...(hub.byId || {}) };
@@ -867,7 +907,7 @@ export default class ArtifactPane extends View {
         if (e?.manifest === this.manifestPath) addId(id);
       }
     }
-    if (andSettle && termAddr) {
+    if (safeSettle && termAddr) {
       for (const [id, e] of Object.entries(byId)) {
         if (e?.terminal === termAddr && !e.read_at && !e.archived) addId(id);
       }
@@ -879,8 +919,8 @@ export default class ArtifactPane extends View {
       byId[id] = {
         ...cur,
         read_at: cur.read_at || now,
-        acked_at: andSettle ? now : (cur.acked_at || null),
-        archived: andSettle ? true : Boolean(cur.archived)
+        acked_at: safeSettle ? now : (cur.acked_at || null),
+        archived: safeSettle ? true : Boolean(cur.archived)
       };
     }
 
@@ -898,23 +938,31 @@ export default class ArtifactPane extends View {
       updatedAt: now
     });
 
-    if (andSettle && termAddr) {
+    if (safeSettle && termAddr) {
       const prevAcked = shared("artifacts.ackedTerminals") ?? {};
       setShared("artifacts.ackedTerminals", { ...prevAcked, [termAddr]: now });
     }
 
-    // Enqueue durable action so artifact-hub persists to data/artifact-index.json
+    const closingPaneHere = Boolean(!this.isOverlay && myPane?.pane);
+    // Enqueue durable action so artifact-hub persists & (when Bitir on an idle/done live tab) archives the linked tab!
     enqueueArtifactAction({
-      type: andSettle ? "ack-finish" : "mark-read",
+      type: safeSettle ? "ack-finish" : "mark-read",
       id: matchedIds[0] || this.artifact?.id || null,
       ids: matchedIds,
       manifest: this.manifestPath || null,
       terminal: termAddr,
       tab: myPane?.tab || this.tabProp || null,
-      pane: myPane?.pane || null
+      pane: myPane?.pane || null,
+      paneClosedByCaller: closingPaneHere,
+      fromOverlay: this.isOverlay
     });
 
-    if (myPane?.pane) run("pane.close", { pane: myPane.pane });
+    if (this.isOverlay && this.overlayId) {
+      if (shared("artifacts.viewerOverlay") === this.overlayId) setShared("artifacts.viewerOverlay", null);
+      closeOverlay(this.overlayId);
+    } else if (closingPaneHere) {
+      run("pane.close", { pane: myPane.pane });
+    }
   }
 
   onKeyDown(e, cx) {
@@ -962,14 +1010,20 @@ export default class ArtifactPane extends View {
         cx.notify();
         return;
       }
+      if (this.isOverlay && this.overlayId) {
+        if (shared("artifacts.viewerOverlay") === this.overlayId) setShared("artifacts.viewerOverlay", null);
+        closeOverlay(this.overlayId);
+        cx.stop_propagation();
+        return;
+      }
     }
 
     if (this.inputFocused || this.editingProposalId) return;
 
-    // ⌘↵ -> Bitir (Ack & Close immediately from anywhere in the artifact pane)
+    // ⌘↵ -> Bitir (on idle/done tab) OR safe panel-only close (when agent is working/stale!)
     if (e.modifiers?.platform && !e.modifiers?.control && !e.modifiers?.alt && k === "enter") {
       cx.stop_propagation();
-      this.markReadAndClose(true);
+      this.markReadAndClose(!this.isLinkedTerminalBusy());
       return;
     }
 
@@ -1419,6 +1473,7 @@ export default class ArtifactPane extends View {
       .bg(PAPER.bg)
       .text_color(PAPER.ink)
       .cursor_default()
+      .when(this.isOverlay, (el) => el.border_1().border_color(PAPER.ruleStrong).rounded(10).overflow_hidden())
 
       // 1. ULTRA-THIN TOP EDGE (Instagram Story progress segments + 34px utility line)
       .when(Boolean(art) && !this.loading, (el) =>
@@ -1564,7 +1619,7 @@ export default class ArtifactPane extends View {
                 )
                 // Subtle vertical hairline separating utility actions (View, Share) from dismiss actions (Read, Bitir)
                 .child(div().w(1).h(14).mx(1).flex_none().bg(PAPER.ruleStrong))
-                // Quiet icon-only "Mark Read & Close" + ONE clear primary "Bitir" button
+                // Quiet icon-only "Mark Read & Close Panel" (safe exit: keeps agent tab open!) + primary "Bitir" (archives linked tab!)
                 .child(
                   h_flex()
                     .id("btn-mark-read")
@@ -1574,13 +1629,29 @@ export default class ArtifactPane extends View {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .tooltip("Okundu işaretle ve kapat (arşivlemeden)")
+                    .tooltip(this.isOverlay ? "Okundu işaretle ve pencereyi kapat" : "Okudum · Yalnızca raporu kapat, ajan sekmesini açık bırak")
                     .hover((st) => st.bg(PAPER.surface))
                     .on_mouse_down("left", (_ev, c2) => c2.stop_propagation())
                     .on_click((_ev, c2) => { c2.stop_propagation(); this.markReadAndClose(false); })
                     .child(ic("eye", 13.5, PAPER.stone))
                 )
-                .child(textAction(s.finish, "btn-ack-finish", (_ev, c2) => { c2.stop_propagation(); this.markReadAndClose(true); }, { primary: true, icon: "check", iconSize: 12, tooltip: "Anladım · Bitir, sidebar'dan kaldır ve kapat (⌘↵)" }))
+                .child(
+                  (() => {
+                    const linkedBusy = !this.isOverlay && this.isLinkedTerminalBusy();
+                    const finishLabel = linkedBusy ? (this.lang === "en" ? "Close panel" : "Raporu kapat") : s.finish;
+                    const finishTip = this.isOverlay
+                      ? "Arşivle ve pencereyi kapat (⌘↵)"
+                      : linkedBusy
+                        ? "Ajan çalışıyor · Yalnızca raporu kapat, sekmeyi açık bırak (⌘↵)"
+                        : "Bitir · Kuyruktan düşür ve sekmeyi Arşiv'e taşı (⌘↵)";
+                    return textAction(
+                      finishLabel,
+                      "btn-ack-finish",
+                      (_ev, c2) => { c2.stop_propagation(); this.markReadAndClose(!linkedBusy); },
+                      { primary: !linkedBusy, active: linkedBusy, icon: linkedBusy ? "x" : "check", iconSize: 12, tooltip: finishTip }
+                    );
+                  })()
+                )
             )
             .child(hairline())
             .when(this.shareMenuOpen, (e2) =>

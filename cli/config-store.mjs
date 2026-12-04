@@ -33,6 +33,7 @@ export const DEFAULT_CONFIG = {
   herdr: {
     auto_open_pane: true,
     notify_on_arrive: true,
+    finish_action: "archive",
     history_shortcut: "cmd-shift-y",
     tall_image_ratio: 2.2,
     layouts: []
@@ -186,7 +187,8 @@ const ENUM_RULES = {
   "crafter.engine": ["claude", "agy", "claude-only"],
   "crafter.effort": ["low", "medium", "high"],
   "chat.engine": ["agy", "claude", "codex"],
-  "chat.fallback_engine": ["claude", "agy", "codex", "none"]
+  "chat.fallback_engine": ["claude", "agy", "codex", "none"],
+  "herdr.finish_action": ["archive", "close", "pane-only"]
 };
 
 export function setConfigValue(cfg, dotKey, rawVal) {

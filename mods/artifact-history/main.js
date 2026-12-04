@@ -99,7 +99,7 @@ export default class ArtifactHistory extends View {
       return Boolean(e && !e.read_at && !e.archived);
     });
     setShared("artifacts", { ...hub, byId, order, unreadIds, unreadCount: unreadIds.length, updatedAt: now });
-    enqueueArtifactAction({ type: "ack-finish", id: entry.id, terminal: entry.terminal || null, tab: entry.tab || null });
+    enqueueArtifactAction({ type: "ack-finish", id: entry.id, terminal: entry.terminal || null, tab: entry.tab || null, fromOverlay: true });
   }
 
   async shareEntry(entry, cx) {

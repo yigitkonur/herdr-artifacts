@@ -6,8 +6,8 @@
 
 import { View, div } from "gpui-kit";
 import {
-  agents, appHome, checking, closeOverlay, exec, home, nextCommand,
-  notify, openOverlay, panes, readTextFile, run, setShared, shared,
+  agents, appHome, checking, closeOverlay, exec, home, layout, machines, nextCommand,
+  notify, openOverlay, panes, readTextFile, run, setShared, shared, spaces,
   terminals, window, writeTextFile
 } from "herdr";
 
@@ -29,9 +29,11 @@ export default class ArtifactHub extends View {
     this.splitCooldownByTab = new Map();
     this.lastActionSeq = 0;
     this.persistQueue = Promise.resolve();
-    this.userCfg = { auto_open_pane: true, notify_on_arrive: true };
+    this.userCfg = { auto_open_pane: true, notify_on_arrive: true, finish_action: "archive" };
     this.lastCfgLoad = 0;
     this.lastDedupCheck = 0;
+    this.lastClosedSync = 0;
+    this.archivedTabsSent = new Map();
 
     if (checking()) return;
     cx.spawn(async (acx) => {
@@ -70,9 +72,222 @@ export default class ArtifactHub extends View {
       }
     }
     this.deduplicateArtifactPanes();
+    this.sweepOrphanArtifactTabs();
+    this.syncClosedAndArchivedTabs(cx);
+    // CRITICAL: Seed lastActionSeq to the highest existing queue seq (or now) BEFORE enabling tick(),
+    // so hot-reloading artifact-hub NEVER replays historical ack-finish intents and closes live tabs!
+    this.seedActionWatermark();
     this.ready = true;
     this.publishShared();
     this.tick(cx);
+  }
+
+  seedActionWatermark() {
+    let maxSeq = Date.now();
+    const queue = shared("artifacts.actionQueue");
+    if (Array.isArray(queue)) {
+      for (const item of queue) {
+        if (typeof item?.seq === "number" && item.seq > maxSeq) maxSeq = item.seq;
+      }
+      if (queue.length > 0) setShared("artifacts.actionQueue", []);
+    }
+    const legacy = shared("artifacts.action");
+    if (typeof legacy?.seq === "number" && legacy.seq > maxSeq) maxSeq = legacy.seq;
+    this.lastActionSeq = maxSeq;
+  }
+
+  hasArchiveMod() {
+    if (shared("archive.items") !== undefined) return true;
+    const walk = (n) => {
+      if (!n || typeof n !== "object") return false;
+      if (n.content?.mod === "archive") return true;
+      if (Array.isArray(n.floating) && n.floating.some((f) => f?.content?.mod === "archive")) return true;
+      if (Array.isArray(n.children)) return n.children.some(walk);
+      return false;
+    };
+    try { return walk(layout()); } catch { return false; }
+  }
+
+  isLowSpaceId(spaceId) {
+    if (!spaceId) return false;
+    const lows = shared("lowspace.ids") ?? {};
+    return Object.values(lows).includes(spaceId);
+  }
+
+  // Sweep legacy zero-terminal standalone artifact-only tabs so top tab strip stays spotless!
+  sweepOrphanArtifactTabs() {
+    const allPanes = panes();
+    const byTab = new Map();
+    for (const p of allPanes) {
+      if (!p.tab) continue;
+      if (!byTab.has(p.tab)) byTab.set(p.tab, []);
+      byTab.get(p.tab).push(p);
+    }
+    for (const sp of spaces()) {
+      if (this.isLowSpaceId(sp.id)) continue;
+      for (const tab of sp.tabs || []) {
+        const tPanes = byTab.get(tab.id) || [];
+        if (tPanes.length === 0) continue;
+        const onlyArtifact = tPanes.every((p) => p.mod === "artifact-pane" && !p.terminal);
+        if (onlyArtifact) {
+          run("tab.close", { id: tab.id, confirmed: true });
+        }
+      }
+    }
+  }
+
+  // Reverse bi-directional sync: when a user closes (× / Cmd+W) or archives (Cmd+D) a tab
+  // from the top tab bar, clear its unread artifact card from the left sidebar automatically!
+  syncClosedAndArchivedTabs(cx) {
+    this.lastClosedSync = Date.now();
+    const now = Date.now();
+    const allSpaces = spaces();
+    const liveTabIds = new Set();
+    for (const sp of allSpaces) {
+      if (this.isLowSpaceId(sp.id)) continue;
+      for (const tab of sp.tabs || []) liveTabIds.add(tab.id);
+    }
+    const liveTermAddrs = new Set(
+      terminals().filter((k) => k.state === "live").map((k) => k.address)
+    );
+    const connectedMachines = new Set(
+      machines().filter((m) => m.state === "connected").map((m) => m.name)
+    );
+
+    const archivedTabIds = new Set();
+    const archItems = shared("archive.items") ?? {};
+    for (const rec of Object.values(archItems)) {
+      if (!rec || !Array.isArray(rec.tabs)) continue;
+      for (const t of rec.tabs) {
+        if (!t?.tab) continue;
+        archivedTabIds.add(rec.machine ? `${rec.machine}/${t.tab}` : t.tab);
+      }
+    }
+
+    let dirty = false;
+    for (const entry of Object.values(this.byId)) {
+      if (!entry || entry.read_at || entry.archived) continue;
+      if (!entry.tab && !entry.terminal) continue;
+      const createdMs = Date.parse(entry.created_at || "") || 0;
+      if (createdMs && now - createdMs < 5000) continue;
+      // Never falsely clear a remote entry while its machine is offline/reconnecting
+      if (entry.machine && !connectedMachines.has(entry.machine)) continue;
+
+      const wasArchived = Boolean(entry.tab && archivedTabIds.has(entry.tab));
+      const tabGone = !entry.tab || !liveTabIds.has(entry.tab);
+      const termGone = !entry.terminal || !liveTermAddrs.has(entry.terminal);
+      if (wasArchived || (tabGone && termGone)) {
+        entry.read_at = now;
+        entry.archived = true;
+        dirty = true;
+      }
+    }
+
+    if (dirty) {
+      this.publishShared(cx);
+      if (cx) cx.spawn(async () => { await this.persist(); });
+    }
+  }
+
+  findBusyReasonForTab(targetTab, matchedEntries = []) {
+    const tabPanes = panes().filter((p) => p.tab === targetTab);
+    const termAddrs = tabPanes.filter((p) => p.terminal).map((p) => p.terminal);
+    if (termAddrs.length === 0) return null;
+
+    const now = Date.now();
+    const lastSentMap = shared("artifacts.lastSentByTerminal") ?? {};
+    const allTerms = terminals();
+    const allAgents = agents();
+
+    for (const addr of termAddrs) {
+      const sentAt = Number(lastSentMap[addr] || 0);
+      if (sentAt > 0 && now - sentAt < 30000) {
+        return "recent-send";
+      }
+      const t = allTerms.find((k) => k.address === addr);
+      const a = allAgents.find((x) => x.address === addr);
+      if (t?.status === "working" || a?.status === "working") {
+        return "working";
+      }
+      for (const entry of matchedEntries) {
+        if (!entry || entry.terminal !== addr) continue;
+        if (entry.stale) return "stale";
+        if (entry.created_turn != null && typeof t?.turn === "number" && t.turn > entry.created_turn) {
+          return "new-turn";
+        }
+      }
+    }
+    return null;
+  }
+
+  finishLinkedTab(targetTab, matchedEntries = []) {
+    if (!targetTab) return;
+    const now = Date.now();
+    const lastSent = this.archivedTabsSent.get(targetTab) || 0;
+    if (now - lastSent < 4000) return;
+
+    const sp = spaces().find((s) => (s.tabs || []).some((t) => t.id === targetTab));
+    if (!sp || this.isLowSpaceId(sp.id)) return;
+
+    const tabPanes = panes().filter((p) => p.tab === targetTab);
+    const hasLiveTerminal = tabPanes.some((p) => Boolean(p.terminal));
+    if (!hasLiveTerminal) {
+      // Standalone zero-terminal artifact tab: close immediately
+      this.archivedTabsSent.set(targetTab, now);
+      run("tab.close", { id: targetTab, confirmed: true });
+      return;
+    }
+
+    // NEVER archive or close a tab whose agent is actively working, just received follow-up instructions,
+    // or has already moved onto a newer turn after this artifact was published!
+    const busyReason = this.findBusyReasonForTab(targetTab, matchedEntries);
+    if (busyReason) {
+      notify({
+        title: "Sekme açık bırakıldı",
+        body: busyReason === "recent-send"
+          ? "Az önce komut gönderildi — yalnızca rapor kapatıldı."
+          : "Ajan yeni iş üzerinde çalışıyor — yalnızca rapor kapatıldı.",
+        level: "info"
+      });
+      return;
+    }
+
+    const action = this.userCfg.finish_action || "archive";
+    if (action === "pane-only") return;
+    if (action === "close") {
+      this.archivedTabsSent.set(targetTab, now);
+      run("tab.close", { id: targetTab, confirmed: true });
+      return;
+    }
+
+    // Default ("archive"): cleanly move idle/done agent tab into Herdr Archive (preserves conversation ID + folder!)
+    if (this.hasArchiveMod()) {
+      this.archivedTabsSent.set(targetTab, now);
+      run(`archive.archive-tab-${targetTab}`);
+    }
+  }
+
+  openViewerOverlay(entry) {
+    const prevOverlay = shared("artifacts.viewerOverlay");
+    if (prevOverlay) {
+      try { closeOverlay(prevOverlay); } catch {}
+      setShared("artifacts.viewerOverlay", null);
+    }
+    const id = openOverlay({
+      mod: "artifact-pane",
+      kind: "dialog",
+      width: 0.78,
+      height: 0.88,
+      props: {
+        isOverlay: true,
+        artifactId: entry.id,
+        terminal: entry.terminal || null,
+        tab: entry.tab || null,
+        manifest: entry.manifest,
+        on: entry.machine || null
+      }
+    });
+    setShared("artifacts.viewerOverlay", id);
   }
 
   deduplicateArtifactPanes() {
@@ -104,7 +319,8 @@ export default class ArtifactHub extends View {
       const hCfg = parsed?.herdr || {};
       this.userCfg = {
         auto_open_pane: hCfg.auto_open_pane !== false,
-        notify_on_arrive: hCfg.notify_on_arrive !== false
+        notify_on_arrive: hCfg.notify_on_arrive !== false,
+        finish_action: ["archive", "close", "pane-only"].includes(hCfg.finish_action) ? hCfg.finish_action : "archive"
       };
     } catch {}
   }
@@ -316,29 +532,9 @@ export default class ArtifactHub extends View {
       return;
     }
 
-    // Fallback when original terminal no longer exists: reuse existing tab if already open
-    const existingTabPane = entry.tab ? allPanes.find((p) => p.tab === entry.tab && p.mod === "artifact-pane") : null;
-    if (existingTabPane) {
-      run("pane.focus", { pane: existingTabPane.pane });
-      setShared("artifacts.reload", {
-        tab: existingTabPane.tab,
-        manifest: entry.manifest,
-        on: entry.machine || null,
-        terminal: entry.terminal || null,
-        seq: Date.now()
-      });
-      return;
-    }
-
-    run("tab.new", {
-      name: entry.title ? entry.title.slice(0, 26) : "Artifact",
-      mod: "artifact-pane",
-      props: {
-        terminal: entry.terminal || null,
-        manifest: entry.manifest,
-        on: entry.machine || null
-      }
-    });
+    // Historical / closed-terminal artifact: NEVER spawn a standalone tab (`tab.new`)!
+    // Open cleanly in a centered singleton modal overlay instead so the top tab strip stays clutter-free!
+    this.openViewerOverlay(entry);
   }
 
   async ingestTerminalArtifact(term, manifestPath, cx) {
@@ -506,14 +702,25 @@ export default class ArtifactHub extends View {
         || matched[0]?.tab
         || null;
       const toClose = new Set();
-      if (intent.pane) toClose.add(intent.pane);
+      if (intent.pane && !intent.paneClosedByCaller) toClose.add(intent.pane);
       if (targetTab) {
         for (const p of allPanes) {
-          if (p.tab === targetTab && p.mod === "artifact-pane") toClose.add(p.pane);
+          if (p.tab === targetTab && p.mod === "artifact-pane") {
+            if (intent.paneClosedByCaller && p.pane === intent.pane) continue;
+            toClose.add(p.pane);
+          }
         }
       }
       for (const pid of toClose) {
         run("pane.close", { pane: pid });
+      }
+
+      // On "Bitir" (ack-finish): also archive (or close if zero-terminal) the linked tab in the top tab bar,
+      // ONLY if this is a fresh live intent (<= 15s old), not from an overlay/history modal, and the agent is not busy!
+      // On "Okudum" (mark-read / eye icon): close ONLY the artifact panel and keep the agent tab open!
+      const intentAgeMs = typeof intent.seq === "number" ? (Date.now() - intent.seq) : 0;
+      if (isFinish && targetTab && !intent.fromOverlay && intentAgeMs <= 15000) {
+        this.finishLinkedTab(targetTab, matched);
       }
       return matched.length > 0 || (isFinish && Boolean(primaryTerm));
     }
@@ -542,6 +749,14 @@ export default class ArtifactHub extends View {
       this.lastActionSeq = item.seq;
       if (this.applySingleIntent(item, cx)) dirty = true;
     }
+    // Consume processed actions from shared queue so a subsequent mod reload never sees stale intents
+    const latestQ = shared("artifacts.actionQueue");
+    if (Array.isArray(latestQ) && latestQ.length > 0) {
+      const remaining = latestQ.filter((it) => it?.seq && it.seq > this.lastActionSeq);
+      if (remaining.length !== latestQ.length) {
+        setShared("artifacts.actionQueue", remaining);
+      }
+    }
     if (dirty) {
       this.publishShared();
       cx.spawn(async () => { await this.persist(); });
@@ -558,6 +773,9 @@ export default class ArtifactHub extends View {
     }
     if (now - this.lastDedupCheck > 2000) {
       this.deduplicateArtifactPanes();
+    }
+    if (now - this.lastClosedSync > 1200) {
+      this.syncClosedAndArchivedTabs(cx);
     }
 
     let staleChanged = false;
