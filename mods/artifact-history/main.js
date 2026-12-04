@@ -64,6 +64,7 @@ export default class ArtifactHistory extends View {
 
   close() {
     setShared("artifacts.historyOverlay", null);
+    try { this.searchInput?.release?.(); } catch {}
   }
 
   dismiss() {
@@ -110,29 +111,33 @@ export default class ArtifactHistory extends View {
     }
     this.sharingId = entry.id;
     cx.notify();
-    const res = entry.machine
-      ? await exec("sh", ["-c", 'PATH="$HOME/.local/bin:$PATH" herdr-artifact share "$1" --ttl 30d', "hist-rsh", entry.manifest], { on: entry.machine })
-      : await exec(`${home()}/.local/bin/herdr-artifact`, ["share", entry.manifest, "--ttl", "30d"]);
-    this.sharingId = null;
-    if (res.code === 0) {
-      try {
-        const parsed = JSON.parse(res.stdout);
-        if (parsed.url) {
-          cx.write_to_clipboard(parsed.url);
-          const hub = shared("artifacts") ?? {};
-          if (hub.byId?.[entry.id]) {
-            const byId = { ...hub.byId, [entry.id]: { ...hub.byId[entry.id], share_url: parsed.url } };
-            setShared("artifacts", { ...hub, byId, updatedAt: Date.now() });
+    try {
+      const res = entry.machine
+        ? await exec("sh", ["-c", 'PATH="$HOME/.local/bin:$PATH" herdr-artifact share "$1" --ttl 30d', "hist-rsh", entry.manifest], { on: entry.machine, timeout: 60000 })
+        : await exec(`${home()}/.local/bin/herdr-artifact`, ["share", entry.manifest, "--ttl", "30d"], { timeout: 60000 });
+      if (res.code === 0) {
+        try {
+          const parsed = JSON.parse(res.stdout);
+          if (parsed.url) {
+            cx.write_to_clipboard(parsed.url);
+            const hub = shared("artifacts") ?? {};
+            if (hub.byId?.[entry.id]) {
+              const byId = { ...hub.byId, [entry.id]: { ...hub.byId[entry.id], share_url: parsed.url } };
+              setShared("artifacts", { ...hub, byId, updatedAt: Date.now() });
+            }
+            enqueueArtifactAction({ type: "set-share-url", id: entry.id, url: parsed.url });
+            notify({ title: "Paylaşım bağlantısı kopyalandı", body: parsed.url, level: "success" });
+            return;
           }
-          enqueueArtifactAction({ type: "set-share-url", id: entry.id, url: parsed.url });
-          notify({ title: "Paylaşım bağlantısı kopyalandı", body: parsed.url, level: "success" });
-          cx.notify();
-          return;
-        }
-      } catch {}
+        } catch {}
+      }
+      notify({ title: "Paylaşılamadı", body: (res.stderr || "").slice(0, 100), level: "warning" });
+    } catch (err) {
+      notify({ title: "Paylaşılamadı", body: String(err?.message || err).slice(0, 120), level: "warning" });
+    } finally {
+      this.sharingId = null;
+      cx.notify();
     }
-    notify({ title: "Paylaşılamadı", body: (res.stderr || "").slice(0, 100), level: "warning" });
-    cx.notify();
   }
 
   render() {

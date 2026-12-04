@@ -46,10 +46,30 @@ function randomToken() {
 }
 
 function decodeBase64(b64) {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
+  try {
+    const clean = String(b64 || "").replace(/\s+/g, "");
+    if (!clean) return null;
+    const bin = atob(clean);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+async function deletePrefixAll(bucket, prefix) {
+  let cursor;
+  const keys = [];
+  do {
+    const page = await bucket.list({ prefix, cursor });
+    cursor = page.truncated ? page.cursor : undefined;
+    for (const o of page.objects) keys.push(o.key);
+  } while (cursor);
+  for (let i = 0; i < keys.length; i += 1000) {
+    await bucket.delete(keys.slice(i, i + 1000));
+  }
+  return keys.length;
 }
 
 function jsonResp(data, status = 200) {
@@ -113,31 +133,33 @@ export default {
 
       const assets = Array.isArray(body.assets) ? body.assets : [];
       let uploadedAssets = 0;
+      let skippedAssets = 0;
       for (const a of assets.slice(0, 80)) {
         const rel = safeAssetRel(a?.path);
-        if (!rel || typeof a?.data_b64 !== "string") continue;
+        if (!rel || typeof a?.data_b64 !== "string") { skippedAssets++; continue; }
         const bytes = decodeBase64(a.data_b64);
-        if (bytes.byteLength > 15_000_000) continue;
-        await env.ARTIFACTS_BUCKET.put(`a/${token}/${rel}`, bytes, {
-          httpMetadata: { contentType: mimeOf(rel) }
-        });
-        uploadedAssets++;
+        if (!bytes || bytes.byteLength === 0 || bytes.byteLength > 15_000_000) { skippedAssets++; continue; }
+        try {
+          await env.ARTIFACTS_BUCKET.put(`a/${token}/${rel}`, bytes, {
+            httpMetadata: { contentType: mimeOf(rel) }
+          });
+          uploadedAssets++;
+        } catch {
+          skippedAssets++;
+        }
       }
 
       const shareUrl = `${url.origin}/a/${token}/`;
-      return jsonResp({ ok: true, token, url: shareUrl, ttl, expires_at: expiresAt, assets: uploadedAssets });
+      return jsonResp({ ok: true, token, url: shareUrl, ttl, expires_at: expiresAt, assets: uploadedAssets, skipped_assets: skippedAssets });
     }
 
-    // Authenticated delete
+    // Authenticated delete (paginated across all R2 keys for this artifact)
     if (request.method === "DELETE" && pathname.startsWith("/api/artifact/")) {
       if (!isAuthorized(request, env)) return jsonResp({ ok: false, error: "Unauthorized" }, 401);
       const token = pathname.slice("/api/artifact/".length).replace(/[^a-f0-9]/gi, "");
       if (!token) return jsonResp({ ok: false, error: "Missing token" }, 400);
-      const listed = await env.ARTIFACTS_BUCKET.list({ prefix: `a/${token}/` });
-      if (listed.objects.length > 0) {
-        await env.ARTIFACTS_BUCKET.delete(listed.objects.map((o) => o.key));
-      }
-      return jsonResp({ ok: true, deleted: listed.objects.length });
+      const deleted = await deletePrefixAll(env.ARTIFACTS_BUCKET, `a/${token}/`);
+      return jsonResp({ ok: true, deleted });
     }
 
     // Public read via unguessable 128-bit token
@@ -167,6 +189,8 @@ export default {
 
         const headers = new Headers();
         headers.set("Content-Type", obj.httpMetadata?.contentType || mimeOf(key));
+        headers.set("X-Content-Type-Options", "nosniff");
+        headers.set("X-Frame-Options", "SAMEORIGIN");
         headers.set("X-Robots-Tag", "noindex, nofollow");
         headers.set("Referrer-Policy", "no-referrer");
         headers.set("Cache-Control", sub ? "public, max-age=86400" : "private, max-age=60");
@@ -190,10 +214,7 @@ export default {
         const meta = await data.json().catch(() => null);
         if (meta?.expires_at && Date.parse(meta.expires_at) < now) {
           const prefix = obj.key.slice(0, obj.key.lastIndexOf("/") + 1);
-          const group = await env.ARTIFACTS_BUCKET.list({ prefix });
-          if (group.objects.length > 0) {
-            await env.ARTIFACTS_BUCKET.delete(group.objects.map((x) => x.key));
-          }
+          await deletePrefixAll(env.ARTIFACTS_BUCKET, prefix);
         }
       }
     } while (cursor);

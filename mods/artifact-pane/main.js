@@ -254,6 +254,7 @@ export default class ArtifactPane extends View {
     this.artifact = null;
     this.slides = [];
     this.lang = "tr";
+    this._placeholderLang = "tr";
     this.baseDir = "";
     this.mediaMap = new Map();
     this.mediaMeta = new Map();
@@ -642,6 +643,8 @@ export default class ArtifactPane extends View {
   }
 
   syncInputPlaceholder() {
+    if (this._placeholderLang === this.lang) return;
+    this._placeholderLang = this.lang;
     const s = tr(this.lang);
     const curVal = this.inputState.value();
     const prevInput = this.inputState;
@@ -711,9 +714,13 @@ export default class ArtifactPane extends View {
     const lastSent = Number((shared("artifacts.lastSentByTerminal") ?? {})[addr] || 0);
     if (lastSent > 0 && Date.now() - lastSent < 30000) return true;
     const t = terminals().find((k) => k.address === addr);
-    if (t?.status === "working") return true;
     const a = agents().find((x) => x.address === addr);
-    if (a?.status === "working") return true;
+    const raw = a?.status ?? (typeof t?.status === "string" ? t.status : t?.status?.state) ?? "idle";
+    const labels = t?.labels ?? {};
+    const actFor = labels["herdr.activity_for"];
+    const act = (actFor === raw || (actFor === "done" && raw === "idle")) ? labels["herdr.activity"] : null;
+    if (raw === "working" || act === "busy" || act === "background") return true;
+    if (raw === "blocked" && act !== "review") return true;
     return false;
   }
 
@@ -765,38 +772,51 @@ export default class ArtifactPane extends View {
     cx.notify();
 
     const target = this.resolveTargetTerminal();
-    const res = await askArtifactNative({
-      artifact: this.artifact,
-      manifestPath: this.manifestPath,
-      terminal: target,
-      machine: this.on,
-      cwd: this.artifact?.cwd || null,
-      history: historySnapshot,
-      question,
-      lang: this.lang
-    });
-
-    if (seq !== this._chatSeq) return;
-    this.chatBusy = false;
-    if (res.ok) {
-      this.chatMessages.push({
-        id: `a-${Date.now()}`,
-        role: "assistant",
-        text: res.text || "(Yanıt boş)",
-        engine: res.engine,
-        proposal: res.proposal
+    try {
+      const res = await askArtifactNative({
+        artifact: this.artifact,
+        manifestPath: this.manifestPath,
+        terminal: target,
+        machine: this.on,
+        cwd: this.artifact?.cwd || null,
+        history: historySnapshot,
+        question,
+        lang: this.lang
       });
-    } else {
+      if (seq !== this._chatSeq) return;
+      if (res.ok) {
+        this.chatMessages.push({
+          id: `a-${Date.now()}`,
+          role: "assistant",
+          text: res.text || "(Yanıt boş)",
+          engine: res.engine,
+          proposal: res.proposal
+        });
+      } else {
+        this.chatMessages.push({
+          id: `e-${Date.now()}`,
+          role: "assistant",
+          text: `Hata (${res.engine}): ${res.error}`,
+          engine: res.engine,
+          proposal: null
+        });
+      }
+    } catch (err) {
+      if (seq !== this._chatSeq) return;
       this.chatMessages.push({
         id: `e-${Date.now()}`,
         role: "assistant",
-        text: `Hata (${res.engine}): ${res.error}`,
-        engine: res.engine,
+        text: `Hata: ${String(err?.message || err).slice(0, 300)}`,
+        engine: "chat",
         proposal: null
       });
+    } finally {
+      if (seq === this._chatSeq) {
+        this.chatBusy = false;
+        this.scrollChatToBottom();
+        cx.notify();
+      }
     }
-    this.scrollChatToBottom();
-    cx.notify();
   }
 
   async approveProposal(msg, cx) {
@@ -854,32 +874,37 @@ export default class ArtifactPane extends View {
     this.shareMenuOpen = false;
     cx.notify();
     const effTtl = ttl || this.defaultShareTtl || "30d";
-    const res = this.on
-      ? await exec("sh", ["-c", 'PATH="$HOME/.local/bin:$PATH" herdr-artifact share "$1" --ttl "$2"', "art-rsh", this.manifestPath, effTtl], { on: this.on })
-      : await exec(`${home()}/.local/bin/herdr-artifact`, ["share", this.manifestPath, "--ttl", effTtl]);
-    this.sharing = false;
-    if (res.code === 0) {
-      try {
-        const parsed = JSON.parse(res.stdout);
-        if (parsed.url) {
-          this.shareUrl = parsed.url;
-          cx.write_to_clipboard(parsed.url);
-          // Persist share_url optimistically into shared("artifacts") and durably via artifact-hub
-          const hub = shared("artifacts") ?? {};
-          if (this.artifact?.id && hub.byId?.[this.artifact.id]) {
-            const byId = { ...hub.byId, [this.artifact.id]: { ...hub.byId[this.artifact.id], share_url: parsed.url } };
-            setShared("artifacts", { ...hub, byId, updatedAt: Date.now() });
+    try {
+      const res = this.on
+        ? await exec("sh", ["-c", 'PATH="$HOME/.local/bin:$PATH" herdr-artifact share "$1" --ttl "$2"', "art-rsh", this.manifestPath, effTtl], { on: this.on, timeout: 60000 })
+        : await exec(`${home()}/.local/bin/herdr-artifact`, ["share", this.manifestPath, "--ttl", effTtl], { timeout: 60000 });
+      if (res.code === 0) {
+        try {
+          const parsed = JSON.parse(res.stdout);
+          if (parsed.url) {
+            this.shareUrl = parsed.url;
+            cx.write_to_clipboard(parsed.url);
+            // Persist share_url optimistically into shared("artifacts") and durably via artifact-hub
+            const hub = shared("artifacts") ?? {};
+            if (this.artifact?.id && hub.byId?.[this.artifact.id]) {
+              const byId = { ...hub.byId, [this.artifact.id]: { ...hub.byId[this.artifact.id], share_url: parsed.url } };
+              setShared("artifacts", { ...hub, byId, updatedAt: Date.now() });
+            }
+            if (this.artifact?.id) {
+              enqueueArtifactAction({ type: "set-share-url", id: this.artifact.id, url: parsed.url });
+            }
+            notify({ title: ttl === "permanent" ? "Kalıcı paylaşım bağlantısı kopyalandı" : "30 günlük bağlantı kopyalandı", body: parsed.url, level: "success" });
           }
-          if (this.artifact?.id) {
-            enqueueArtifactAction({ type: "set-share-url", id: this.artifact.id, url: parsed.url });
-          }
-          notify({ title: ttl === "permanent" ? "Kalıcı paylaşım bağlantısı kopyalandı" : "30 günlük bağlantı kopyalandı", body: parsed.url, level: "success" });
-        }
-      } catch {}
-    } else {
-      notify({ title: "Paylaşılamadı", body: (res.stderr || "").slice(0, 120), level: "warning" });
+        } catch {}
+      } else {
+        notify({ title: "Paylaşılamadı", body: (res.stderr || "").slice(0, 120), level: "warning" });
+      }
+    } catch (err) {
+      notify({ title: "Paylaşılamadı", body: String(err?.message || err).slice(0, 120), level: "warning" });
+    } finally {
+      this.sharing = false;
+      cx.notify();
     }
-    cx.notify();
   }
 
   markReadAndClose(andSettle) {

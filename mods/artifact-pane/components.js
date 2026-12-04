@@ -10,6 +10,30 @@ import { exec, notify } from "herdr";
 import { composeSelectedActionsPrompt } from "./chat.js";
 import { tr } from "./i18n.js";
 
+export function isSafeHttpUrl(raw) {
+  const s = String(raw || "").trim();
+  if (!s || /[\x00-\x1f]/.test(s)) return false;
+  return /^https?:\/\/[^\s]+$/i.test(s);
+}
+
+export function safeOpenExternal(raw) {
+  const s = String(raw || "").trim();
+  if (!isSafeHttpUrl(s)) {
+    notify({ title: "Bağlantı engellendi", body: "Yalnızca http:// veya https:// bağlantıları açılabilir.", level: "warning" });
+    return false;
+  }
+  exec("open", [s]).catch(() => {});
+  return true;
+}
+
+function safeOpenLocalMedia(absPath, baseDir) {
+  const p = String(absPath || "").trim();
+  if (!p || /[\x00-\x1f]/.test(p) || p.includes("..")) return false;
+  if (baseDir && !p.startsWith(baseDir + "/")) return false;
+  exec("open", [p]).catch(() => {});
+  return true;
+}
+
 const VALID_ICONS = new Set([
   "check", "circle-check", "alert-triangle", "x-circle", "git-branch", "git-commit",
   "external-link", "clock", "layers", "globe", "share-2", "copy", "send", "sparkles",
@@ -279,7 +303,7 @@ function renderMdInlineText(rawText, keyPrefix, idx, textSize = 13) {
               .cursor_pointer()
               .hover((st) => st.bg(PAPER.hover))
               .on_mouse_down("left", (_e, c2) => c2.stop_propagation())
-              .on_click((_e, c2) => { c2.stop_propagation(); exec("open", [l.url]).catch(() => {}); })
+              .on_click((_e, c2) => { c2.stop_propagation(); safeOpenExternal(l.url); })
               .child(div().text_size(11.5).font_medium().text_color(PAPER.accent).child(l.label))
               .child(ic("external-link", 11, PAPER.accent))
           )
@@ -585,11 +609,11 @@ export function renderQuietGitLine(git, lang = "tr") {
   });
   if (git.pr_url) {
     children.push(div().text_size(11).text_color(PAPER.ruleStrong).child("/"));
-    children.push(textAction("PR'ı aç", "git-pr-open", () => { exec("open", [git.pr_url]).catch(() => {}); }, { color: PAPER.accent, iconRight: "external-link", iconSize: 11 }));
+    children.push(textAction("PR'ı aç", "git-pr-open", () => { safeOpenExternal(git.pr_url); }, { color: PAPER.accent, iconRight: "external-link", iconSize: 11 }));
   }
   if (git.deploy_url) {
     children.push(div().text_size(11).text_color(PAPER.ruleStrong).child("/"));
-    children.push(textAction(git.deploy_url.replace(/^https?:\/\//, ""), "git-dep-open", () => { exec("open", [git.deploy_url]).catch(() => {}); }, { color: PAPER.accent, iconRight: "external-link", iconSize: 11 }));
+    children.push(textAction(git.deploy_url.replace(/^https?:\/\//, ""), "git-dep-open", () => { safeOpenExternal(git.deploy_url); }, { color: PAPER.accent, iconRight: "external-link", iconSize: 11 }));
   }
 
   return v_flex()
@@ -1362,7 +1386,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
               .when(Boolean(block.duration), (e2) => e2.child(div().font_family(MONO).text_size(11.5).text_color(PAPER.stone).child(String(block.duration))))
           )
         )
-        .child(h_flex().child(textAction("Kaydı oynat", `${keyPrefix}-play`, () => { if (absClip) exec("open", [absClip]).catch(() => {}); }, { primary: true, icon: "external-link" })));
+        .child(h_flex().child(textAction("Kaydı oynat", `${keyPrefix}-play`, () => { if (absClip) safeOpenLocalMedia(absClip, view?.baseDir); }, { primary: true, icon: "external-link" })));
     }
 
     case "file_changes": {
@@ -1695,7 +1719,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
             .items_baseline()
             .child(div().text_size(12.5).font_semibold().text_color(block.healthy !== false ? PAPER.ok : PAPER.danger).child(`${block.env || "Canlı"}: ${block.healthy !== false ? "sağlıklı" : "sorunlu"}`))
             .when(Boolean(block.version), (el) => el.child(div().font_family(MONO).text_size(11.5).text_color(PAPER.stone).child(String(block.version))))
-            .when(Boolean(block.url), (el) => el.child(textAction(String(block.url).replace(/^https?:\/\//, ""), `${keyPrefix}-dep`, () => { exec("open", [block.url]).catch(() => {}); }, { color: PAPER.accent })))
+            .when(Boolean(block.url), (el) => el.child(textAction(String(block.url).replace(/^https?:\/\//, ""), `${keyPrefix}-dep`, () => { safeOpenExternal(block.url); }, { color: PAPER.accent })))
         )
         .when(Boolean(block.rollback), (el) => el.child(div().font_family(MONO).text_size(11).text_color(PAPER.faint).child(`Geri alma: ${block.rollback}`)));
 
@@ -1729,7 +1753,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
         .w_full()
         .flex_wrap()
         .gap(12)
-        .children(links.map((l, idx) => textAction(l.label || l.title || l.url, `${keyPrefix}-lnk-${idx}`, () => { exec("open", [l.url]).catch(() => {}); }, { color: PAPER.accent, iconRight: "external-link", iconSize: 11 })));
+        .children(links.map((l, idx) => textAction(l.label || l.title || l.url, `${keyPrefix}-lnk-${idx}`, () => { safeOpenExternal(l.url); }, { color: PAPER.accent, iconRight: "external-link", iconSize: 11 })));
     }
 
     case "next_actions_picker": {
@@ -2394,7 +2418,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                 .items_center()
                 .cursor_pointer()
                 .hover((st) => st.border_color(PAPER.accent).bg(PAPER.mat))
-                .on_click(() => { if (l.url) exec("open", [l.url]).catch(() => {}); })
+                .on_click(() => { if (l.url) safeOpenExternal(l.url); })
                 .child(h_flex().size(30).rounded(6).flex_none().items_center().justify_center().bg(PAPER.accentTint).child(ic(l.icon || "globe", 15, PAPER.accent)))
                 .child(
                   v_flex()

@@ -354,6 +354,12 @@ function cmdValidate(inputPath) {
   console.log(JSON.stringify({ ok: true, warnings: res.warnings, cards: res.artifact.cards.length, blocks: allBlocks(res.artifact).length }, null, 2));
 }
 
+function writeJsonAtomic(filePath, obj) {
+  const tmp = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(2).toString("hex")}`;
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2), "utf8");
+  fs.renameSync(tmp, filePath);
+}
+
 function cmdPublish(inputPath, flags) {
   const abs = path.resolve(inputPath);
   const baseDir = path.dirname(abs);
@@ -449,19 +455,19 @@ function cmdPublish(inputPath, flags) {
       created_at: art.created_at,
       path: manifestPath
     });
-    fs.writeFileSync(tFile, JSON.stringify({ terminal: terminalId, latest: manifestPath, history }, null, 2));
+    writeJsonAtomic(tFile, { terminal: terminalId, latest: manifestPath, history });
   }
   art.revision = versionNum;
   art.history = history.slice(-15);
 
   const manifestPath = path.join(destDir, "artifact.json");
-  fs.writeFileSync(manifestPath, JSON.stringify(art, null, 2));
+  writeJsonAtomic(manifestPath, art);
 
-  // Notify Herdr via hc label when running inside a Herdr terminal
+  // Notify Herdr via hc label when running inside a Herdr terminal (bounded timeout so a stalled core never hangs!)
   let labeled = false;
   if (terminalId && !flags.noLabel) {
     try {
-      execFileSync("hc", ["label", terminalId, `herdr.artifact=${manifestPath}`], { stdio: "ignore" });
+      execFileSync("hc", ["label", terminalId, `herdr.artifact=${manifestPath}`], { stdio: "ignore", timeout: 8000 });
       labeled = true;
     } catch (err) {
       console.error(`[UYARI] hc label çalıştırılamadı: ${err.message}`);
@@ -573,6 +579,7 @@ async function cmdShare(inputPath, flags) {
   const ttl = flags.ttl || cfg.default_ttl || "30d";
   const resp = await fetch(`${endpoint.replace(/\/+$/, "")}/api/publish`, {
     method: "POST",
+    signal: AbortSignal.timeout(45000),
     headers: {
       "Content-Type": "application/json",
       "Authorization": `Bearer ${token}`
@@ -695,8 +702,14 @@ function runCrafterModel(promptText, opts = {}) {
   }
 
   // Fallback: Antigravity Gemini 4 Hydrogen (configurable via crafter.fallback_model)
+  // Guard against Linux MAX_ARG_STRLEN (128 KiB per single argv string) when passing -p inline!
   const sys = loadCrafterPromptBody();
-  const fullPrompt = `${sys}\n\n${promptText}`;
+  const maxPromptChars = 96000;
+  const budgetForBody = Math.max(8000, maxPromptChars - sys.length - 64);
+  const safeBody = promptText.length > budgetForBody
+    ? `${promptText.slice(0, budgetForBody)}\n<!-- handoff truncated to stay within argv limit -->`
+    : promptText;
+  const fullPrompt = `${sys}\n\n${safeBody}`;
   const raw = execFileSync("agy", [
     "--model", fallbackModel,
     "--output-format", "json",

@@ -4,6 +4,7 @@
 // detects turn-aware staleness, and silently splits/updates `artifact-pane` without stealing focus.
 // Pure render(): all async & polling work runs inside GPUI AsyncContext (`cx.spawn` / `cx.timer`).
 
+import * as fs from "fs/promises";
 import { View, div } from "gpui-kit";
 import {
   agents, appHome, checking, closeOverlay, exec, home, layout, machines, nextCommand,
@@ -12,10 +13,41 @@ import {
 } from "herdr";
 
 const INDEX_FILE = () => `${appHome()}/data/artifact-index.json`;
+const INDEX_MAX_ENTRIES = 400;
+const INDEX_MAX_BYTES = 600_000;
+const STALE_TERM_MS = 7 * 24 * 60 * 60 * 1000;
+const CACHE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+const CACHE_MAX_BYTES = 250 * 1024 * 1024;
+const CACHE_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const INGEST_MAX_RETRIES = 5;
 
 function machineOf(addr) {
   if (!addr || !addr.includes("/")) return null;
   return addr.split("/")[0] || null;
+}
+
+function isActivityFor(labelState, status) {
+  return labelState === status || (labelState === "done" && status === "idle");
+}
+
+function busyReasonOf(term, agent) {
+  const raw = agent?.status ?? (typeof term?.status === "string" ? term.status : term?.status?.state) ?? "idle";
+  const labels = term?.labels ?? {};
+  const act = isActivityFor(labels["herdr.activity_for"], raw) ? labels["herdr.activity"] : null;
+  if (raw === "working" || act === "busy") return "working";
+  if (act === "background") return "background";
+  if (raw === "blocked" && act !== "review") return "blocked";
+  return null;
+}
+
+function getReadyMachines() {
+  const ready = new Set();
+  for (const m of machines()) {
+    if (m && m.layout === "ready") {
+      ready.add(m.name ?? "__local__");
+    }
+  }
+  return ready;
 }
 
 export default class ArtifactHub extends View {
@@ -26,13 +58,19 @@ export default class ArtifactHub extends View {
     this.ackedTerminals = {};
     this.seenLabel = new Map();
     this.inFlight = new Set();
+    this.failedIngest = new Map();
+    this.activeByTerminal = new Map();
     this.splitCooldownByTab = new Map();
     this.lastActionSeq = 0;
     this.persistQueue = Promise.resolve();
+    this.persistPending = false;
+    this.dataDirReady = false;
     this.userCfg = { auto_open_pane: true, notify_on_arrive: true, finish_action: "archive" };
     this.lastCfgLoad = 0;
+    this.cfgInFlight = false;
     this.lastDedupCheck = 0;
     this.lastClosedSync = 0;
+    this.lastCacheSweep = 0;
     this.archivedTabsSent = new Map();
 
     if (checking()) return;
@@ -64,6 +102,8 @@ export default class ArtifactHub extends View {
 
     await this.refreshUserConfig();
     await this.scanLocalStore();
+    this.pruneIndex();
+    this.rebuildActiveIndex();
     // Seed seenLabel from persisted index so hot-reloading artifact-hub NEVER re-splits already-processed or finished artifacts!
     for (const id of this.order) {
       const e = this.byId[id];
@@ -80,6 +120,7 @@ export default class ArtifactHub extends View {
     this.ready = true;
     this.publishShared();
     this.tick(cx);
+    cx.spawn(async () => { await this.sweepMediaCache(); });
   }
 
   seedActionWatermark() {
@@ -116,6 +157,7 @@ export default class ArtifactHub extends View {
 
   // Sweep legacy zero-terminal standalone artifact-only tabs so top tab strip stays spotless!
   sweepOrphanArtifactTabs() {
+    const readyMachines = getReadyMachines();
     const allPanes = panes();
     const byTab = new Map();
     for (const p of allPanes) {
@@ -125,6 +167,7 @@ export default class ArtifactHub extends View {
     }
     for (const sp of spaces()) {
       if (this.isLowSpaceId(sp.id)) continue;
+      if (!readyMachines.has(sp.machine ?? "__local__")) continue;
       for (const tab of sp.tabs || []) {
         const tPanes = byTab.get(tab.id) || [];
         if (tPanes.length === 0) continue;
@@ -141,6 +184,7 @@ export default class ArtifactHub extends View {
   syncClosedAndArchivedTabs(cx) {
     this.lastClosedSync = Date.now();
     const now = Date.now();
+    const readyMachines = getReadyMachines();
     const allSpaces = spaces();
     const liveTabIds = new Set();
     for (const sp of allSpaces) {
@@ -149,9 +193,6 @@ export default class ArtifactHub extends View {
     }
     const liveTermAddrs = new Set(
       terminals().filter((k) => k.state === "live").map((k) => k.address)
-    );
-    const connectedMachines = new Set(
-      machines().filter((m) => m.state === "connected").map((m) => m.name)
     );
 
     const archivedTabIds = new Set();
@@ -170,8 +211,9 @@ export default class ArtifactHub extends View {
       if (!entry.tab && !entry.terminal) continue;
       const createdMs = Date.parse(entry.created_at || "") || 0;
       if (createdMs && now - createdMs < 5000) continue;
-      // Never falsely clear a remote entry while its machine is offline/reconnecting
-      if (entry.machine && !connectedMachines.has(entry.machine)) continue;
+      // Never falsely clear entries while their machine's layout (local OR remote) is still loading or unavailable
+      const mKey = entry.machine ?? "__local__";
+      if (!readyMachines.has(mKey)) continue;
 
       const wasArchived = Boolean(entry.tab && archivedTabIds.has(entry.tab));
       const tabGone = !entry.tab || !liveTabIds.has(entry.tab);
@@ -184,6 +226,7 @@ export default class ArtifactHub extends View {
     }
 
     if (dirty) {
+      this.rebuildActiveIndex();
       this.publishShared(cx);
       if (cx) cx.spawn(async () => { await this.persist(); });
     }
@@ -206,9 +249,8 @@ export default class ArtifactHub extends View {
       }
       const t = allTerms.find((k) => k.address === addr);
       const a = allAgents.find((x) => x.address === addr);
-      if (t?.status === "working" || a?.status === "working") {
-        return "working";
-      }
+      const agentBusy = busyReasonOf(t, a);
+      if (agentBusy) return agentBusy;
       for (const entry of matchedEntries) {
         if (!entry || entry.terminal !== addr) continue;
         if (entry.stale) return "stale";
@@ -238,15 +280,21 @@ export default class ArtifactHub extends View {
       return;
     }
 
-    // NEVER archive or close a tab whose agent is actively working, just received follow-up instructions,
-    // or has already moved onto a newer turn after this artifact was published!
+    // NEVER archive or close a tab whose agent is actively working, running background subagents/tasks,
+    // waiting on a permission/question prompt, just received follow-up instructions, or started a new turn!
     const busyReason = this.findBusyReasonForTab(targetTab, matchedEntries);
     if (busyReason) {
+      const bodyByReason = {
+        "recent-send": "Az önce komut gönderildi — yalnızca rapor kapatıldı.",
+        background: "Arka planda çalışan alt görevler var — yalnızca rapor kapatıldı.",
+        blocked: "Ajan kullanıcı onayı veya yanıtı bekliyor — yalnızca rapor kapatıldı.",
+        working: "Ajan çalışmaya devam ediyor — yalnızca rapor kapatıldı.",
+        stale: "Ajan bu rapordan sonra yeni tura geçti — yalnızca rapor kapatıldı.",
+        "new-turn": "Ajan yeni iş üzerinde çalışıyor — yalnızca rapor kapatıldı."
+      };
       notify({
         title: "Sekme açık bırakıldı",
-        body: busyReason === "recent-send"
-          ? "Az önce komut gönderildi — yalnızca rapor kapatıldı."
-          : "Ajan yeni iş üzerinde çalışıyor — yalnızca rapor kapatıldı.",
+        body: bodyByReason[busyReason] || "Ajan aktif — yalnızca rapor kapatıldı.",
         level: "info"
       });
       return;
@@ -311,6 +359,8 @@ export default class ArtifactHub extends View {
   }
 
   async refreshUserConfig() {
+    if (this.cfgInFlight) return;
+    this.cfgInFlight = true;
     this.lastCfgLoad = Date.now();
     try {
       const txt = await readTextFile(`${home()}/.config/herdr-artifact/config.json`);
@@ -322,7 +372,9 @@ export default class ArtifactHub extends View {
         notify_on_arrive: hCfg.notify_on_arrive !== false,
         finish_action: ["archive", "close", "pane-only"].includes(hCfg.finish_action) ? hCfg.finish_action : "archive"
       };
-    } catch {}
+    } catch {} finally {
+      this.cfgInFlight = false;
+    }
   }
 
   async scanLocalStore() {
@@ -377,10 +429,134 @@ export default class ArtifactHub extends View {
     });
   }
 
+  rebuildActiveIndex() {
+    const map = new Map();
+    for (const id of this.order) {
+      const e = this.byId[id];
+      if (!e || !e.terminal || e.archived || e.stale) continue;
+      if (!map.has(e.terminal)) map.set(e.terminal, []);
+      map.get(e.terminal).push(e);
+    }
+    this.activeByTerminal = map;
+  }
+
+  pruneIndex() {
+    const now = Date.now();
+    // Prune stale per-terminal/tab maps so memory and index stay bounded
+    for (const [addr, ts] of Object.entries(this.ackedTerminals)) {
+      if (typeof ts !== "number" || now - ts > STALE_TERM_MS) delete this.ackedTerminals[addr];
+    }
+    for (const [tabId, ts] of this.archivedTabsSent.entries()) {
+      if (now - ts > 60 * 60 * 1000) this.archivedTabsSent.delete(tabId);
+    }
+    for (const [tabId, ts] of this.splitCooldownByTab.entries()) {
+      if (now - ts > 60 * 60 * 1000) this.splitCooldownByTab.delete(tabId);
+    }
+    const sentMap = shared("artifacts.lastSentByTerminal");
+    if (sentMap && typeof sentMap === "object") {
+      const nextSent = {};
+      let pruned = false;
+      for (const [addr, ts] of Object.entries(sentMap)) {
+        if (typeof ts === "number" && now - ts < STALE_TERM_MS) nextSent[addr] = ts;
+        else pruned = true;
+      }
+      if (pruned) setShared("artifacts.lastSentByTerminal", nextSent);
+    }
+
+    this.sortOrder();
+    const isUnread = (e) => Boolean(e && !e.read_at && !e.archived);
+
+    // Enforce entry count cap while ALWAYS preserving every unread artifact
+    if (this.order.length > INDEX_MAX_ENTRIES) {
+      const dropCandidates = [];
+      for (let i = this.order.length - 1; i >= 0; i--) {
+        const id = this.order[i];
+        if (!isUnread(this.byId[id])) dropCandidates.push(id);
+      }
+      let excess = this.order.length - INDEX_MAX_ENTRIES;
+      for (const id of dropCandidates) {
+        if (excess <= 0) break;
+        delete this.byId[id];
+        excess--;
+      }
+      this.order = this.order.filter((id) => Boolean(this.byId[id]));
+    }
+
+    // Enforce hard byte cap (<600 KB) well below Herdr readTextFile's 1 MiB ceiling
+    let serialized = JSON.stringify({ byId: this.byId, order: this.order, ackedTerminals: this.ackedTerminals });
+    if (serialized.length > INDEX_MAX_BYTES) {
+      for (let i = this.order.length - 1; i >= 0 && serialized.length > INDEX_MAX_BYTES; i--) {
+        const id = this.order[i];
+        if (isUnread(this.byId[id])) continue;
+        delete this.byId[id];
+        this.order.splice(i, 1);
+        serialized = JSON.stringify({ byId: this.byId, order: this.order, ackedTerminals: this.ackedTerminals });
+      }
+    }
+  }
+
+  async sweepMediaCache() {
+    this.lastCacheSweep = Date.now();
+    const cacheRoot = `${appHome()}/data/artifact-cache`;
+    try {
+      const entries = await fs.readdir(cacheRoot, { withFileTypes: true }).catch(() => []);
+      if (!entries.length) return;
+      const now = Date.now();
+      const items = [];
+      for (const ent of entries) {
+        const full = `${cacheRoot}/${ent.name}`;
+        try {
+          const st = await fs.stat(full);
+          let bytes = st.size || 0;
+          let latestMtime = st.mtimeMs || 0;
+          if (ent.isDirectory()) {
+            const files = await fs.readdir(full).catch(() => []);
+            for (const f of files) {
+              const fst = await fs.stat(`${full}/${f}`).catch(() => null);
+              if (!fst) continue;
+              bytes += fst.size || 0;
+              if (fst.mtimeMs > latestMtime) latestMtime = fst.mtimeMs;
+            }
+          }
+          items.push({ full, bytes, mtimeMs: latestMtime });
+        } catch {}
+      }
+
+      // 1. Evict cache folders/files older than 14 days
+      const kept = [];
+      let totalBytes = 0;
+      for (const it of items) {
+        if (now - it.mtimeMs > CACHE_MAX_AGE_MS) {
+          await fs.rm(it.full, { recursive: true, force: true }).catch(() => {});
+        } else {
+          kept.push(it);
+          totalBytes += it.bytes;
+        }
+      }
+
+      // 2. Evict oldest remaining cache entries until under 250 MB cap
+      if (totalBytes > CACHE_MAX_BYTES) {
+        kept.sort((a, b) => a.mtimeMs - b.mtimeMs);
+        for (const it of kept) {
+          if (totalBytes <= CACHE_MAX_BYTES) break;
+          await fs.rm(it.full, { recursive: true, force: true }).catch(() => {});
+          totalBytes -= it.bytes;
+        }
+      }
+    } catch {}
+  }
+
   persist() {
+    if (this.persistPending) return this.persistQueue;
+    this.persistPending = true;
     this.persistQueue = this.persistQueue.then(async () => {
+      this.persistPending = false;
       try {
-        await exec("mkdir", ["-p", `${appHome()}/data`]);
+        if (!this.dataDirReady) {
+          await fs.mkdir(`${appHome()}/data`, { recursive: true });
+          this.dataDirReady = true;
+        }
+        this.pruneIndex();
         const nextText = JSON.stringify({ byId: this.byId, order: this.order, ackedTerminals: this.ackedTerminals }, null, 2);
         const cur = await readTextFile(INDEX_FILE()).catch(() => null);
         if (cur !== nextText) {
@@ -545,10 +721,19 @@ export default class ArtifactHub extends View {
 
     try {
       const on = machineOf(addr);
-      const raw = await (on ? readTextFile(manifestPath, { on }) : readTextFile(manifestPath));
-      if (!raw) return;
+      let raw = null;
+      try {
+        raw = await (on ? readTextFile(manifestPath, { on }) : readTextFile(manifestPath));
+      } catch {
+        const catRes = await exec("cat", [manifestPath], on ? { on, timeout: 15000 } : { timeout: 15000 }).catch(() => null);
+        if (catRes && catRes.code === 0 && catRes.stdout) raw = catRes.stdout;
+      }
+      if (!raw) throw new Error("empty manifest");
       const art = JSON.parse(raw);
       const id = art.id || `${addr}-${Date.now()}`;
+      // Mark label as successfully processed ONLY after reading & parsing valid JSON!
+      this.seenLabel.set(addr, manifestPath);
+      this.failedIngest.delete(key);
 
       const ag = agents().find((a) => a.address === addr);
       const pInfo = panes().find((p) => p.terminal === addr);
@@ -592,6 +777,7 @@ export default class ArtifactHub extends View {
       }
 
       this.sortOrder();
+      this.rebuildActiveIndex();
       await this.persist();
       this.publishShared();
 
@@ -634,7 +820,11 @@ export default class ArtifactHub extends View {
       }
       cx.notify();
     } catch {
-      // Malformed or still-writing JSON; ignore cleanly
+      // Transient SSH hiccup or partial write: schedule exponential retry (2s..32s, up to 5 attempts) instead of losing the artifact forever!
+      const prevFail = this.failedIngest.get(key) || { count: 0, nextAt: 0 };
+      const count = prevFail.count + 1;
+      const delayMs = Math.min(32000, 2000 * (2 ** (count - 1)));
+      this.failedIngest.set(key, { count, nextAt: Date.now() + delayMs });
     } finally {
       this.inFlight.delete(key);
     }
@@ -758,6 +948,7 @@ export default class ArtifactHub extends View {
       }
     }
     if (dirty) {
+      this.rebuildActiveIndex();
       this.publishShared();
       cx.spawn(async () => { await this.persist(); });
     }
@@ -767,7 +958,7 @@ export default class ArtifactHub extends View {
     this.handleActionIntents(cx);
     if (window()?.visible === false) return;
     const now = Date.now();
-    if (now - this.lastCfgLoad > 5000) {
+    if (now - this.lastCfgLoad > 15000 && !this.cfgInFlight) {
       this.lastCfgLoad = now;
       cx.spawn(async () => { await this.refreshUserConfig(); });
     }
@@ -777,29 +968,44 @@ export default class ArtifactHub extends View {
     if (now - this.lastClosedSync > 1200) {
       this.syncClosedAndArchivedTabs(cx);
     }
+    if (this.lastCacheSweep > 0 && now - this.lastCacheSweep > CACHE_SWEEP_INTERVAL_MS) {
+      this.lastCacheSweep = now;
+      cx.spawn(async () => { await this.sweepMediaCache(); });
+    }
 
     let staleChanged = false;
     const terms = terminals();
     for (const term of terms) {
       const addr = term.address;
-      const path = term.labels?.["herdr.artifact"];
-      if (path && this.seenLabel.get(addr) !== path) {
-        this.seenLabel.set(addr, path);
-        cx.spawn(async (acx) => {
-          await this.ingestTerminalArtifact(term, path, acx);
-        });
+      const mPath = term.labels?.["herdr.artifact"];
+      if (mPath && this.seenLabel.get(addr) !== mPath) {
+        const key = `${addr}::${mPath}`;
+        const fail = this.failedIngest.get(key);
+        const canAttempt = !this.inFlight.has(key) && (!fail || (fail.count < INGEST_MAX_RETRIES && now >= fail.nextAt));
+        if (canAttempt) {
+          cx.spawn(async (acx) => {
+            await this.ingestTerminalArtifact(term, mPath, acx);
+          });
+        }
       }
-      for (const entry of Object.values(this.byId)) {
-        if (entry.terminal !== addr || entry.archived || entry.stale) continue;
-        if (term.status !== "working") {
-          entry.seen_idle = true;
-        } else if (entry.seen_idle || (entry.created_turn != null && typeof term.turn === "number" && term.turn > entry.created_turn)) {
-          entry.stale = true;
-          staleChanged = true;
+      const activeEntries = this.activeByTerminal.get(addr);
+      if (activeEntries && activeEntries.length > 0) {
+        for (const entry of activeEntries) {
+          if (entry.archived || entry.stale) continue;
+          if (term.status !== "working") {
+            entry.seen_idle = true;
+          } else if (entry.seen_idle || (entry.created_turn != null && typeof term.turn === "number" && term.turn > entry.created_turn)) {
+            entry.stale = true;
+            staleChanged = true;
+          }
         }
       }
     }
-    if (staleChanged) this.publishShared(cx);
+    if (staleChanged) {
+      this.rebuildActiveIndex();
+      this.publishShared(cx);
+      cx.spawn(async () => { await this.persist(); });
+    }
   }
 
   render() {

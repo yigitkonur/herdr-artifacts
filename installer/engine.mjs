@@ -140,6 +140,22 @@ export function layoutHasArtifactHub(root) {
   return found;
 }
 
+function backupFileBounded(filePath, ts, keep = 3) {
+  if (!fs.existsSync(filePath)) return;
+  fs.copyFileSync(filePath, `${filePath}.bak-${ts}`);
+  try {
+    const dir = path.dirname(filePath);
+    const prefix = `${path.basename(filePath)}.bak-`;
+    const baks = fs.readdirSync(dir)
+      .filter((f) => f.startsWith(prefix))
+      .sort();
+    while (baks.length > keep) {
+      const oldest = baks.shift();
+      try { fs.unlinkSync(path.join(dir, oldest)); } catch {}
+    }
+  } catch {}
+}
+
 export function wireLayoutHub(layoutPath, enable, ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)) {
   if (!fs.existsSync(layoutPath)) {
     return { ok: false, action: "missing", error: `Layout bulunamadı: ${layoutPath}` };
@@ -181,7 +197,7 @@ export function wireLayoutHub(layoutPath, enable, ts = new Date().toISOString().
   const serialized = JSON.stringify(parsed, null, 2) + "\n";
   // Round-trip safety check before writing
   JSON.parse(serialized);
-  fs.copyFileSync(layoutPath, `${layoutPath}.bak-${ts}`);
+  backupFileBounded(layoutPath, ts);
   fs.writeFileSync(layoutPath, serialized, "utf8");
   return { ok: true, action: enable ? "wired" : "unwired", changed: true };
 }
@@ -365,9 +381,17 @@ export function updateKeybinding(herdrHome, shortcut, enable, ts = new Date().to
   if (!enable && !fs.existsSync(keysPath)) return { ok: true, note: "already absent" };
   fs.mkdirSync(path.dirname(keysPath), { recursive: true });
   let keys = { global: {}, terminal: {} };
-  if (fs.existsSync(keysPath)) {
-    fs.copyFileSync(keysPath, `${keysPath}.bak-${ts}`);
-    try { keys = JSON.parse(fs.readFileSync(keysPath, "utf8")); } catch {}
+  const existed = fs.existsSync(keysPath);
+  if (existed) {
+    const rawText = fs.readFileSync(keysPath, "utf8");
+    if (rawText.trim()) {
+      try {
+        keys = JSON.parse(rawText);
+      } catch (err) {
+        // NEVER overwrite a user's existing keys.json if it failed to parse!
+        return { ok: false, note: `invalid-json (${String(err.message || err).slice(0, 60)})` };
+      }
+    }
   }
   keys.global = keys.global || {};
   let changed = false;
@@ -384,6 +408,7 @@ export function updateKeybinding(herdrHome, shortcut, enable, ts = new Date().to
     }
   }
   if (changed) {
+    if (existed) backupFileBounded(keysPath, ts);
     fs.writeFileSync(keysPath, JSON.stringify(keys, null, 2) + "\n", "utf8");
   }
   return { ok: true, note: enable ? (changed ? `bound ${shortcut}` : `already ${shortcut}`) : (changed ? "removed" : "not bound") };
@@ -523,15 +548,19 @@ export function applyPlan(env, selections, { dryRun = false } = {}) {
         if (act.enable) {
           fs.mkdirSync(path.dirname(act.target), { recursive: true });
           const prev = fs.existsSync(act.target) ? fs.readFileSync(act.target, "utf8") : "";
-          if (prev) fs.copyFileSync(act.target, `${act.target}.bak-${ts}`);
           const { text, action } = upsertMarkedBlock(prev, act.snippet);
-          fs.writeFileSync(act.target, text, "utf8");
-          results.push({ ok: true, label: act.label, target: act.target, note: action });
+          if (text !== prev) {
+            if (prev) backupFileBounded(act.target, ts);
+            fs.writeFileSync(act.target, text, "utf8");
+            results.push({ ok: true, label: act.label, target: act.target, note: action });
+          } else {
+            results.push({ ok: true, label: act.label, target: act.target, note: "unchanged" });
+          }
         } else if (fs.existsSync(act.target)) {
           const prev = fs.readFileSync(act.target, "utf8");
           const { text, changed } = removeMarkedBlock(prev);
           if (changed) {
-            fs.copyFileSync(act.target, `${act.target}.bak-${ts}`);
+            backupFileBounded(act.target, ts);
             fs.writeFileSync(act.target, text, "utf8");
           }
           results.push({ ok: true, label: act.label, target: act.target, note: changed ? "removed" : "not present" });

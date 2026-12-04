@@ -159,20 +159,39 @@ export function extractAssistantReply(rawStdout) {
   return { text, proposal };
 }
 
+async function safeExec(cmd, args, execOpts) {
+  try {
+    return await exec(cmd, args, execOpts);
+  } catch (err) {
+    const msg = String(err?.message || err);
+    // If the recorded repo cwd (e.g. a deleted git worktree) no longer exists, retry once without cwd
+    if (execOpts?.cwd && /no such file|enoent|cwd|directory/i.test(msg)) {
+      try {
+        const retryOpts = { ...execOpts };
+        delete retryOpts.cwd;
+        return await exec(cmd, args, retryOpts);
+      } catch (err2) {
+        return { code: 127, stdout: "", stderr: String(err2?.message || err2), rejected: true };
+      }
+    }
+    return { code: 127, stdout: "", stderr: msg, rejected: true };
+  }
+}
+
 async function runAskEngine(engineName, model, prompt, timeoutSec, execOpts) {
   if (engineName === "claude") {
     const args = ["-p", "--output-format", "json"];
     if (model && /^(sonnet|opus|haiku|claude-)/i.test(model)) args.push("--model", model);
     args.push(prompt);
-    const res = await exec("claude", args, execOpts);
+    const res = await safeExec("claude", args, execOpts);
     return { res, label: `claude${model && /^(sonnet|opus|haiku|claude-)/i.test(model) ? ` · ${model}` : ""}` };
   }
   if (engineName === "codex") {
-    const res = await exec("codex", ["exec", prompt], execOpts);
+    const res = await safeExec("codex", ["exec", prompt], execOpts);
     return { res, label: "codex" };
   }
   const agyModel = model && !/^(sonnet|opus|haiku)$/i.test(model) ? model : "gemini-4-hydrogen-medium";
-  const res = await exec(
+  const res = await safeExec(
     "agy",
     [
       "--model", agyModel,
@@ -210,10 +229,10 @@ export async function askArtifactNative({ artifact, manifestPath, terminal, mach
     return { ok: true, engine: primary.label, ...out };
   }
 
-  // Automatic fallback engine when primary CLI is missing or fails
+  // Automatic fallback engine when primary CLI is missing, rejected, or fails to launch
   if (cfg.fallback_engine && cfg.fallback_engine !== "none" && cfg.fallback_engine !== cfg.engine) {
     const stderrLower = String(primary.res.stderr || "").toLowerCase();
-    const missingBin = primary.res.code === 127 || stderrLower.includes("not found") || stderrLower.includes("no such file");
+    const missingBin = Boolean(primary.res.rejected) || primary.res.code === 127 || stderrLower.includes("not found") || stderrLower.includes("no such file");
     if (missingBin) {
       const fb = await runAskEngine(cfg.fallback_engine, null, prompt, cfg.timeout_sec, execOpts);
       if (fb.res.code === 0 && (fb.res.stdout || "").trim()) {
@@ -235,7 +254,11 @@ export async function sendToTerminal(terminalAddr, text) {
   if (!terminalAddr || !String(text || "").trim()) {
     return { ok: false, error: "Hedef terminal veya mesaj boş." };
   }
-  const res = await hc(["send", terminalAddr, text]);
-  if (res.code === 0) return { ok: true };
-  return { ok: false, error: (res.stderr || res.stdout || `hc send exit ${res.code}`).trim() };
+  try {
+    const res = await hc(["send", terminalAddr, text]);
+    if (res.code === 0) return { ok: true };
+    return { ok: false, error: (res.stderr || res.stdout || `hc send exit ${res.code}`).trim() };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err).slice(0, 200) };
+  }
 }

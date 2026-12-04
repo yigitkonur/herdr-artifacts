@@ -154,6 +154,7 @@ const CHAT_FALLBACKS = ["claude", "agy", "codex", "none"];
 const CHAT_MODELS = ["gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "sonnet", "haiku"];
 const TTLS = ["30d", "permanent"];
 const RATIOS = [1.8, 2.0, 2.2, 2.5, 3.0];
+const FINISH_ACTIONS = ["archive", "pane-only", "close"];
 
 function cycleOption(list, cur, delta = 1) {
   const idx = list.indexOf(cur);
@@ -476,6 +477,13 @@ function StudioApp() {
           label: "Yeni artifact bildirim tostu göster",
           checked: Boolean(cfg.herdr.notify_on_arrive),
           onToggle: () => patchCfg((c) => { c.herdr.notify_on_arrive = !c.herdr.notify_on_arrive; })
+        },
+        {
+          kind: "select",
+          label: "Bitir aksiyonu (boşta sekmede)",
+          value: cfg.herdr.finish_action || "archive",
+          hint: "archive | pane-only | close",
+          onCycle: (d) => patchCfg((c) => { c.herdr.finish_action = cycleOption(FINISH_ACTIONS, c.herdr.finish_action || "archive", d); })
         },
         {
           kind: "editable",
