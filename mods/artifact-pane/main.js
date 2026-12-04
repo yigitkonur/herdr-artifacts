@@ -3,12 +3,30 @@
 // Heavy visual blocks (before_after, screenshot_scrub, media_gallery) automatically receive
 // their own dedicated full-pane Story slides so nothing is ever clipped below the fold.
 
+import * as fs from "fs/promises";
+import { Buffer } from "buffer";
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, ScrollHandle } from "gpui-base";
 import {
   appHome, checking, closeOverlay, exec, focused, home, notify, openOverlay,
   panes, props, readTextFile, run, setShared, shared, spaces, terminals, window, writeTextFile
 } from "herdr";
+
+function decodeBase64Bytes(b64Text) {
+  const clean = String(b64Text || "").replace(/\s+/g, "");
+  if (!clean) return new Uint8Array(0);
+  try {
+    const buf = Buffer.from(clean, "base64");
+    if (buf && buf.length > 0) return buf;
+  } catch {}
+  if (typeof atob === "function") {
+    const bin = atob(clean);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  return new Uint8Array(0);
+}
 
 function enqueueArtifactAction(action) {
   const prev = shared("artifacts.actionQueue");
@@ -378,7 +396,14 @@ export default class ArtifactPane extends View {
     cx.notify();
 
     try {
-      const rawText = await (this.on ? readTextFile(manifestPath, { on: this.on }) : readTextFile(manifestPath));
+      let rawText = null;
+      try {
+        rawText = await (this.on ? readTextFile(manifestPath, { on: this.on }) : readTextFile(manifestPath));
+      } catch (readErr) {
+        const catRes = await exec("cat", [manifestPath], this.on ? { on: this.on } : undefined);
+        if (catRes.code === 0 && catRes.stdout) rawText = catRes.stdout;
+        else throw readErr;
+      }
       if (seq !== this._loadSeq) return;
       if (!rawText) throw new Error(`Dosya okunamadı: ${manifestPath}`);
       const parsed = normalizeParsedArtifact(JSON.parse(rawText));
@@ -393,13 +418,18 @@ export default class ArtifactPane extends View {
       this.syncInputPlaceholder();
       this.scrollStoryToTop();
       cx.notify();
-      await this.preloadAllMedia(cx, seq);
     } catch (err) {
       if (seq !== this._loadSeq) return;
       this.error = String(err?.message || err);
       this.loading = false;
       cx.notify();
+      return;
     }
+
+    // Isolate media preloading so a single bad/missing image NEVER blanks out the whole artifact pane!
+    try {
+      await this.preloadAllMedia(cx, seq);
+    } catch {}
   }
 
   async preloadAllMedia(cx, seq) {
@@ -414,8 +444,14 @@ export default class ArtifactPane extends View {
       const cacheKey = SAFE_KEY(`${this.on || "local"}-${this.artifact?.id || this.manifestPath}`);
       const relDir = `data/artifact-cache/${cacheKey}`;
       const absDir = `${appHome()}/${relDir}`;
-      await exec("mkdir", ["-p", absDir]);
+      await fs.mkdir(absDir, { recursive: true });
       if (seq !== this._loadSeq) return;
+
+      const pairs = refs.map((r, i) => ({
+        r,
+        src: this.resolveAssetPath(r),
+        name: `${String(i + 1).padStart(3, "0")}-${SAFE_KEY(r.split("/").pop())}`
+      }));
 
       if (!this.on) {
         const script = `
@@ -429,35 +465,45 @@ export default class ArtifactPane extends View {
             fi
           done
         `;
-        const pairs = refs.map((r, i) => ({
-          r,
-          src: this.resolveAssetPath(r),
-          name: `${String(i + 1).padStart(3, "0")}-${SAFE_KEY(r.split("/").pop())}`
-        }));
-        const cpRes = await exec("sh", ["-c", script, "art-cp", absDir, ...pairs.map((p) => `${p.src}|${p.name}`)]);
-        if (seq !== this._loadSeq) return;
-        const present = new Set(String(cpRes.stdout || "").split("\n").map((s) => s.trim()).filter(Boolean));
-        for (const p of pairs) {
-          if (present.has(p.name)) this.mediaMap.set(p.r, `${relDir}/${p.name}`);
+        const chunkSize = 25;
+        for (let i = 0; i < pairs.length; i += chunkSize) {
+          if (seq !== this._loadSeq) return;
+          const chunk = pairs.slice(i, i + chunkSize);
+          try {
+            const cpRes = await exec("sh", ["-c", script, "art-cp", absDir, ...chunk.map((p) => `${p.src}|${p.name}`)]);
+            if (seq !== this._loadSeq) return;
+            const present = new Set(String(cpRes.stdout || "").split("\n").map((s) => s.trim()).filter(Boolean));
+            for (const p of chunk) {
+              if (present.has(p.name)) this.mediaMap.set(p.r, `${relDir}/${p.name}`);
+            }
+          } catch {}
         }
         return;
       }
 
       const batchSize = 4;
-      for (let i = 0; i < refs.length; i += batchSize) {
+      for (let i = 0; i < pairs.length; i += batchSize) {
         if (seq !== this._loadSeq) return;
-        const slice = refs.slice(i, i + batchSize);
+        const slice = pairs.slice(i, i + batchSize);
         await Promise.all(
-          slice.map(async (r, offset) => {
-            const idx = i + offset + 1;
-            const src = this.resolveAssetPath(r);
-            const name = `${String(idx).padStart(3, "0")}-${SAFE_KEY(r.split("/").pop())}`;
-            const targetAbs = `${absDir}/${name}`;
-            const b64 = await exec("sh", ["-c", 'base64 < "$1" | tr -d "\\n"', "art-b64", src], { on: this.on });
-            if (b64.code === 0 && b64.stdout) {
-              await exec("sh", ["-c", 'printf "%s" "$1" | base64 -d > "$2"', "art-dec", b64.stdout, targetAbs]);
-              if (seq === this._loadSeq) this.mediaMap.set(r, `${relDir}/${name}`);
-            }
+          slice.map(async (p) => {
+            const targetAbs = `${absDir}/${p.name}`;
+            try {
+              const existing = await fs.readFile(targetAbs).catch(() => null);
+              if (existing && existing.length > 0) {
+                if (seq === this._loadSeq) this.mediaMap.set(p.r, `${relDir}/${p.name}`);
+                return;
+              }
+              const b64 = await exec("sh", ["-c", 'base64 < "$1"', "art-b64", p.src], { on: this.on, timeout: 45000 });
+              if (seq !== this._loadSeq) return;
+              if (b64.code === 0 && b64.stdout) {
+                const bytes = decodeBase64Bytes(b64.stdout);
+                if (bytes.length > 0) {
+                  await fs.writeFile(targetAbs, bytes);
+                  if (seq === this._loadSeq) this.mediaMap.set(p.r, `${relDir}/${p.name}`);
+                }
+              }
+            } catch {}
           })
         );
         if (seq === this._loadSeq) cx.notify();
@@ -633,17 +679,16 @@ export default class ArtifactPane extends View {
     }
     // Remote machine (e.g. monster): render self-contained inline HTML remotely, write locally, open in Mac browser
     notify({ title: `${this.on} üzerinden hazırlanıyor…`, level: "info" });
-    const res = await exec("sh", ["-c", 'PATH="$HOME/.local/bin:$PATH" herdr-artifact render-html "$1" --mode inline --out -', "art-rhtml", this.manifestPath], { on: this.on });
+    const res = await exec("sh", ["-c", 'PATH="$HOME/.local/bin:$PATH" herdr-artifact render-html "$1" --mode inline --out -', "art-rhtml", this.manifestPath], { on: this.on, timeout: 45000 });
     if (res.code !== 0 || !res.stdout) {
       notify({ title: "Tarayıcı önizlemesi alınamadı", body: (res.stderr || "").slice(0, 100), level: "warning" });
       return;
     }
     const cacheDir = `${appHome()}/data/artifact-cache`;
-    await exec("mkdir", ["-p", cacheDir]);
+    await fs.mkdir(cacheDir, { recursive: true });
     const tmpHtml = `${cacheDir}/preview-${SAFE_KEY(this.artifact?.id || Date.now())}.html`;
-    const prevHtml = await readTextFile(tmpHtml).catch(() => null);
-    await writeTextFile(tmpHtml, res.stdout, prevHtml);
-    await exec("open", [tmpHtml]);
+    await fs.writeFile(tmpHtml, res.stdout);
+    await exec("open", [tmpHtml]).catch(() => {});
   }
 
   async shareArtifact(ttl, cx) {

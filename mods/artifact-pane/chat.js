@@ -43,13 +43,15 @@ export function composeSelectedActionsPrompt(artifact, selectedIds, extraNote, l
 }
 
 export function buildXmlAskPrompt({ artifact, manifestPath, terminal, machine, cwd, history, question, lang = "tr" }) {
-  // Trim oversized base64/noise while keeping full semantic content
-  const compactArtifact = JSON.stringify(artifact, null, 2).slice(0, 24000);
+  // Trim oversized base64/noise while keeping full semantic content & preventing ARG_MAX overflow
+  const compactArtifact = JSON.stringify(artifact, null, 2).slice(0, 20000);
   const turnsXml = (history || [])
+    .slice(-10)
     .map((m, i) => {
       const tag = m.role === "user" ? "user" : "assistant";
-      const prop = m.proposal ? `\n    <proposed_hc_send status="${escXml(m.proposal.status)}" target="${escXml(m.proposal.target)}">${escXml(m.proposal.text)}</proposed_hc_send>` : "";
-      return `  <turn index="${i + 1}" role="${tag}">${escXml(m.text)}${prop}</turn>`;
+      const clipped = String(m.text || "").slice(0, 1800);
+      const prop = m.proposal ? `\n    <proposed_hc_send status="${escXml(m.proposal.status)}" target="${escXml(m.proposal.target)}">${escXml(String(m.proposal.text || "").slice(0, 1200))}</proposed_hc_send>` : "";
+      return `  <turn index="${i + 1}" role="${tag}">${escXml(clipped)}${prop}</turn>`;
     })
     .join("\n");
 
