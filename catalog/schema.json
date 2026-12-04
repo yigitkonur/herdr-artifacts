@@ -98,7 +98,21 @@
             "timeline",
             "live_links",
             "next_actions_picker",
-            "artifact_notes"
+            "artifact_notes",
+            "comparison_table",
+            "flow_diagram",
+            "metric_delta",
+            "link_cards",
+            "bento_cards",
+            "custom_html",
+            "milestone_progress",
+            "impact_strip",
+            "callout_quote",
+            "tree_map",
+            "env_matrix",
+            "bar_chart",
+            "annotated_shot",
+            "qa_accordion"
           ]
         }
       }

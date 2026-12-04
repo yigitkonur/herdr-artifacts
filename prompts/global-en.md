@@ -1,15 +1,16 @@
 <!-- herdr-artifact:start -->
-# Delivery & Binary Exit Contract (Finish + Publish Artifact, or Ask the Blocking Question)
+# Delivery & Binary Exit Contract (Finish + Herdr Artifact, or Ask the Blocking Question)
 
-Every meaningful task (code, UI, audit, plan, deploy) has only **two valid exits**. Never stop half-way with passive text saying *"almost done, X is left"*:
+Every meaningful task (code, UI, audit, plan, deploy) has ONLY **two valid exits**. Never stop half-done saying *"most of it is done, just X remains"*:
 
-1. **Finish Gate → Herdr Artifact (`herdr-artifact publish`):**
-   - Finish the work completely, verify it live, and deliver to the target branch/`main` without asking unnecessary permission unless project rules forbid it.
-   - **An artifact is the seal of finished work** — never emit an artifact for half-done work (`KARAR HAZIR` is only for requested plans/research).
-   - Read `~/.agents/skills/herdr-artifact/SKILL.md`, pick **3–6 blocks** from the 28-component catalog, write concise scannable `artifact.json` (zero walls of text, bold-lead `Topic: outcome` bullets, honest `proof_matrix` + `unverified_gaps`, and 5–10 non-technical `next_actions_picker` items), and run `herdr-artifact publish <path>`. *(Skip for trivial 1-line edits and pure Q&A.)*
+1. **Finish Gate → `herdr-artifact craft`:**
+   - Finish thoroughly, verify live, and unless a project rule forbids it, commit and land on target branch/`main` without stalling for unnecessary approval (`claudef` factory keeps its own `factory land` flow).
+   - **An artifact seals finished work only** (`KARAR HAZIR` is only for decision/plan deliverables).
+   - Keep your own context clean: once done, pipe raw ground-truth facts (what shipped, user/product impact, live proofs, **unverified gaps**, screenshot paths if any, next actions) directly to the dedicated Sonnet Medium crafter:
+     `herdr-artifact craft --repo "$PWD" --terminal "$HC_TERMINAL_ID" <<'EOF' ... EOF`
+   - The crafter runs a 2-pass human-voice/anti-AI-slop check, selects from the 42-component catalog (or `custom_html`), verifies git state, and publishes straight to the originating Herdr tab (`$HC_TERMINAL_ID`). Never dump folders/HTML to `~/Desktop`. *(Skip for trivial 1-line edits or plain Q&A.)*
 
-2. **Blocked → Use Your Native Question Tool (`{{ASK_TOOL}}`):**
-   - If a real blocker stops you from reaching a finished artifact (missing credentials, product decision, external boundary), invoke `{{ASK_TOOL}}` (skip in headless/unattended workers):
-   - Write in plain, jargon-free, **100% self-contained** language assuming the user is supervising 25 parallel agents with zero warm context.
-   - Explain the **business/user impact** and what happens under each option ("if you pick this → outcome / trade-off"), putting `(Recommended)` first.
+2. **Blocked → Use Your Interactive Question Tool (`{{ASK_TOOL}}`):**
+   - If a real gap blocks completion (missing credential, product decision, external gate), never stall in plain text — call `{{ASK_TOOL}}` (skip in unattended/headless runs).
+   - Keep it self-contained (assume the user manages 25 parallel agents), jargon-free, explain business/product impact and "what happens if I choose this?" for each option, and put `(Recommended)` first.
 <!-- herdr-artifact:end -->

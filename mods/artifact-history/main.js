@@ -1,8 +1,13 @@
 // Sepia Editorial Artifact History & Archive Dialog (opened via top bar Artifacts icon or Cmd+Shift+Y).
 
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import { checking, closeOverlay, exec, home, notify, props, setShared, shared } from "herdr";
+
+const ic = (name, size = 14, color = null) => {
+  const el = svg(`mods/artifact-pane/icons/${name}.svg`).size(size).flex_none();
+  return color ? el.text_color(color) : el;
+};
 
 const SERIF = "Charter";
 const SANS = ".SystemUIFont";
@@ -156,7 +161,8 @@ export default class ArtifactHistory extends View {
           .child(
             h_flex()
               .gap(10)
-              .items_baseline()
+              .items_center()
+              .child(ic("layers", 18, PAPER.accent))
               .child(div().font_family(SERIF).text_size(20).font_bold().text_color(PAPER.ink).child("Artifact geçmişi"))
               .when(unreadCount > 0, (el) =>
                 el.child(div().text_size(12).font_semibold().text_color(PAPER.accent).child(`${unreadCount} okunmamış`))
@@ -245,7 +251,7 @@ export default class ArtifactHistory extends View {
                         .w_full()
                         .gap(8)
                         .items_center()
-                        .child(div().size(7.5).rounded(4).flex_none().bg(unread ? PAPER.accent : stColor))
+                        .child(ic(unread ? "sparkles" : (entry.status === "TAMAMLANDI" ? "circle-check" : "alert-triangle"), 14, unread ? PAPER.accent : stColor))
                         .child(div().flex_1().min_w(0).truncate().text_size(14).font_semibold().text_color(PAPER.ink).child(String(entry.title || "Artifact")))
                         .when(entry.revision > 1, (el) => el.child(div().flex_none().text_size(11.5).font_medium().text_color(PAPER.accent).child(`v${entry.revision}`)))
                         .child(div().flex_none().text_size(11.5).text_color(PAPER.faint).child(ageTr(entry.created_at)))

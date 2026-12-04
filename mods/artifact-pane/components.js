@@ -4,10 +4,25 @@
 // - Warm cotton sepia paper (#F4EFE6), deep espresso ink (#1C1915), single burnt terracotta accent (#B8502C)
 // - Every Story slide fits cleanly on ONE screen with framed museum-mat imagery and zero clutter
 
-import { div, image } from "gpui-kit";
+import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
 import { exec } from "herdr";
 import { tr } from "./i18n.js";
+
+const VALID_ICONS = new Set([
+  "check", "circle-check", "alert-triangle", "x-circle", "git-branch", "git-commit",
+  "external-link", "clock", "layers", "globe", "share-2", "copy", "send", "sparkles",
+  "chevron-left", "chevron-right", "maximize-2", "columns", "shield-check", "terminal",
+  "file-code", "arrow-right", "sliders", "help-circle", "folder", "server", "zap",
+  "bar-chart", "table", "quote", "map-pin", "list-checks", "message-circle", "eye",
+  "sun", "moon"
+]);
+
+export function ic(name, size = 14, color = null) {
+  const safe = VALID_ICONS.has(name) ? name : "sparkles";
+  const el = svg(`mods/artifact-pane/icons/${safe}.svg`).size(size).flex_none();
+  return color ? el.text_color(color) : el;
+}
 
 export const SERIF = "Charter";
 export const SANS = ".SystemUIFont";
@@ -51,12 +66,14 @@ export function textAction(label, id, onClick, opts = {}) {
   const active = Boolean(opts.active);
   const primary = Boolean(opts.primary);
   const color = primary ? PAPER.bg : active ? PAPER.accent : (opts.color || PAPER.stone);
-  const el = div()
+  const el = h_flex()
     .id(id)
     .flex_none()
-    .px(primary ? 12 : 8)
+    .gap(5)
+    .items_center()
+    .px(primary ? 11 : 8)
     .py(primary ? 4 : 3)
-    .rounded(4)
+    .rounded(5)
     .cursor_pointer()
     .text_size(12)
     .font_medium()
@@ -65,20 +82,41 @@ export function textAction(label, id, onClick, opts = {}) {
     .when(!primary && active, (e) => e.bg(PAPER.accentTint))
     .when(!primary && !active, (e) => e.hover((s) => s.bg(PAPER.surface).text_color(PAPER.ink)))
     .on_click(onClick)
-    .child(String(label));
+    .when(Boolean(opts.icon), (e) => e.child(ic(opts.icon, opts.iconSize || 13, color)))
+    .when(Boolean(label), (e) => e.child(String(label)))
+    .when(Boolean(opts.iconRight), (e) => e.child(ic(opts.iconRight, opts.iconSize || 13, color)));
   if (opts.tooltip) el.tooltip(opts.tooltip);
   return el;
 }
 
-function slideHeading(title, rightNode = null) {
+function slideHeading(title, rightNode = null, iconName = null, iconTone = null) {
   return h_flex()
     .w_full()
     .flex_wrap()
-    .items_baseline()
+    .items_center()
     .justify_between()
     .gap(10)
-    .child(div().flex_1().min_w(140).font_family(SERIF).text_size(21).font_bold().text_color(PAPER.ink).child(String(title)))
+    .child(
+      h_flex()
+        .flex_1()
+        .min_w(140)
+        .gap(7)
+        .items_center()
+        .when(Boolean(iconName), (e) => e.child(ic(iconName, 17, iconTone ? semanticInk(iconTone) : PAPER.accent)))
+        .child(div().flex_1().min_w(0).font_family(SERIF).text_size(20).font_bold().text_color(PAPER.ink).child(String(title)))
+    )
     .when(Boolean(rightNode), (el) => el.child(rightNode));
+}
+
+function surfaceCard() {
+  return v_flex()
+    .w_full()
+    .p(14)
+    .rounded(8)
+    .bg(PAPER.surfaceHigh)
+    .border_1()
+    .border_color(PAPER.rule)
+    .gap(10);
 }
 
 function subHeading(title, rightText = null, rightTone = null) {
@@ -97,10 +135,10 @@ export function renderQuietGitLine(git, lang = "tr") {
   if (!git) return null;
   const s = tr(lang);
   const parts = [];
-  if (git.branch) parts.push({ text: git.branch, mono: true, color: PAPER.inkSoft });
-  if (git.commit) parts.push({ text: git.commit, mono: true, color: PAPER.stone });
-  if (git.main_merged === true) parts.push({ text: s.onMain, color: PAPER.ok, bold: true });
-  else if (git.main_merged === false) parts.push({ text: s.notOnMain, color: PAPER.warn, bold: true });
+  if (git.branch) parts.push({ text: git.branch, mono: true, color: PAPER.inkSoft, icon: "git-branch" });
+  if (git.commit) parts.push({ text: git.commit, mono: true, color: PAPER.stone, icon: "git-commit" });
+  if (git.main_merged === true) parts.push({ text: s.onMain, color: PAPER.ok, bold: true, icon: "check" });
+  else if (git.main_merged === false) parts.push({ text: s.notOnMain, color: PAPER.warn, bold: true, icon: "alert-triangle" });
   if (git.pushed === true) parts.push({ text: s.pushed, color: PAPER.stone });
   else if (git.pushed === false) parts.push({ text: s.localOnly, color: PAPER.warn });
   if (git.clean === false) parts.push({ text: s.dirtyTree, color: PAPER.warn });
@@ -109,21 +147,27 @@ export function renderQuietGitLine(git, lang = "tr") {
   parts.forEach((p, idx) => {
     if (idx > 0) children.push(div().text_size(11).text_color(PAPER.ruleStrong).child("/"));
     children.push(
-      div()
-        .text_size(12)
-        .when(Boolean(p.mono), (e) => e.font_family(MONO).text_size(11.5))
-        .when(Boolean(p.bold), (e) => e.font_semibold())
-        .text_color(p.color)
-        .child(p.text)
+      h_flex()
+        .gap(4)
+        .items_center()
+        .when(Boolean(p.icon), (e) => e.child(ic(p.icon, 12, p.color)))
+        .child(
+          div()
+            .text_size(12)
+            .when(Boolean(p.mono), (e) => e.font_family(MONO).text_size(11.5))
+            .when(Boolean(p.bold), (e) => e.font_semibold())
+            .text_color(p.color)
+            .child(p.text)
+        )
     );
   });
   if (git.pr_url) {
     children.push(div().text_size(11).text_color(PAPER.ruleStrong).child("/"));
-    children.push(textAction("PR'ı aç", "git-pr-open", () => exec("open", [git.pr_url]), { color: PAPER.accent }));
+    children.push(textAction("PR'ı aç", "git-pr-open", () => exec("open", [git.pr_url]), { color: PAPER.accent, iconRight: "external-link", iconSize: 11 }));
   }
   if (git.deploy_url) {
     children.push(div().text_size(11).text_color(PAPER.ruleStrong).child("/"));
-    children.push(textAction(git.deploy_url.replace(/^https?:\/\//, ""), "git-dep-open", () => exec("open", [git.deploy_url]), { color: PAPER.accent }));
+    children.push(textAction(git.deploy_url.replace(/^https?:\/\//, ""), "git-dep-open", () => exec("open", [git.deploy_url]), { color: PAPER.accent, iconRight: "external-link", iconSize: 11 }));
   }
 
   return v_flex()
@@ -149,7 +193,7 @@ export function renderQuietGitLine(git, lang = "tr") {
 function boldLeadText(text, textColor = PAPER.inkSoft, size = 13.5) {
   const s = String(text || "");
   const idx = s.indexOf(":");
-  if (idx > 1 && idx <= 32 && !s.slice(0, idx).includes("http")) {
+  if (idx > 1 && idx <= 56 && !s.slice(0, idx).includes("http")) {
     const head = s.slice(0, idx);
     const tail = s.slice(idx + 1).trim();
     return v_flex()
@@ -194,7 +238,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                   h_flex()
                     .gap(9)
                     .items_start()
-                    .child(div().mt(1).text_size(12).text_color(PAPER.accent).child("—"))
+                    .child(div().mt(3).child(ic("arrow-right", 12, PAPER.accent)))
                     .child(boldLeadText(line, PAPER.inkSoft, 13))
                 )
               )
@@ -203,44 +247,40 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
 
     case "kpi_strip": {
       const items = block.items || [];
-      return v_flex()
-        .w_full()
-        .gap(8)
-        .child(hairline())
+      return surfaceCard()
+        .py(12)
+        .px(14)
         .child(
           h_flex()
             .w_full()
             .flex_wrap()
-            .gap(20)
-            .py(2)
+            .gap(18)
             .children(
               items.map((k) =>
                 v_flex()
-                  .min_w(90)
+                  .flex_1()
+                  .min_w(88)
                   .gap(2)
                   .child(
                     div()
                       .font_family(SERIF)
-                      .text_size(27)
+                      .text_size(25)
                       .font_bold()
                       .text_color(k.tone && k.tone !== "neutral" ? semanticInk(k.tone) : PAPER.ink)
                       .child(String(k.value ?? ""))
                   )
-                  .child(div().text_size(12).font_medium().text_color(PAPER.inkSoft).child(String(k.label || "")))
+                  .child(div().text_size(12).font_semibold().text_color(PAPER.inkSoft).child(String(k.label || "")))
                   .when(Boolean(k.hint), (el) => el.child(div().text_size(11).text_color(PAPER.stone).child(String(k.hint))))
               )
             )
-        )
-        .child(hairline());
+        );
     }
 
     case "proof_matrix": {
       const rows = block.rows || [];
       const passCount = rows.filter((r) => r.result === "PASS").length;
-      return v_flex()
-        .w_full()
-        .gap(8)
-        .child(slideHeading(block.title || s.proofTitle, div().text_size(12.5).font_semibold().text_color(passCount === rows.length ? PAPER.ok : PAPER.warn).child(`${passCount} / ${rows.length} geçti`)))
+      return surfaceCard()
+        .child(slideHeading(block.title || s.proofTitle, div().px(8).py(2).rounded(10).bg(passCount === rows.length ? PAPER.okTint : PAPER.warnTint).text_size(11.5).font_semibold().text_color(passCount === rows.length ? PAPER.ok : PAPER.warn).child(`${passCount} / ${rows.length} geçti`), "shield-check", "ok"))
         .child(hairline())
         .child(
           v_flex()
@@ -248,7 +288,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
             .children(
               rows.map((r, idx) => {
                 const res = r.result || "PASS";
-                const mark = res === "PASS" ? "✓" : res === "FAIL" ? "✕" : "◐";
+                const icName = res === "PASS" ? "circle-check" : res === "FAIL" ? "x-circle" : "alert-triangle";
                 return v_flex()
                   .w_full()
                   .child(
@@ -257,14 +297,14 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                       .py(8)
                       .gap(10)
                       .items_start()
-                      .child(div().w(16).flex_none().text_size(13).font_bold().text_color(semanticInk(res)).child(mark))
+                      .child(div().mt(2).child(ic(icName, 15, semanticInk(res))))
                       .child(
                         v_flex()
                           .flex_1()
                           .min_w(0)
                           .gap(2)
                           .child(div().text_size(13.5).font_medium().text_color(PAPER.ink).child(String(r.claim || "")))
-                          .when(Boolean(r.evidence), (el) => el.child(div().text_size(12).text_color(PAPER.stone).child(String(r.evidence))))
+                          .when(Boolean(r.evidence), (el) => el.child(div().font_family(MONO).text_size(11.5).text_color(PAPER.stone).child(String(r.evidence))))
                       )
                   )
                   .when(idx < rows.length - 1, (el) => el.child(hairline()));
@@ -281,7 +321,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
         .pl(14)
         .pr(12)
         .py(11)
-        .rounded(3)
+        .rounded(7)
         .border_l_2()
         .border_color(isClear ? PAPER.ok : PAPER.warn)
         .bg(isClear ? PAPER.okTint : PAPER.warnTint)
@@ -289,9 +329,15 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
         .child(
           h_flex()
             .justify_between()
-            .items_baseline()
-            .child(div().text_size(13).font_semibold().text_color(isClear ? PAPER.ok : PAPER.warn).child(block.title || s.gapsTitle))
-            .child(div().text_size(11.5).text_color(PAPER.stone).child(isClear ? "Açık nokta yok" : `${items.length} açık nokta`))
+            .items_center()
+            .child(
+              h_flex()
+                .gap(6)
+                .items_center()
+                .child(ic(isClear ? "circle-check" : "alert-triangle", 15, isClear ? PAPER.ok : PAPER.warn))
+                .child(div().text_size(13).font_semibold().text_color(isClear ? PAPER.ok : PAPER.warn).child(block.title || s.gapsTitle))
+            )
+            .child(div().text_size(11.5).font_medium().text_color(PAPER.stone).child(isClear ? "Açık nokta yok" : `${items.length} açık nokta`))
         )
         .when(isClear, (el) => el.child(div().text_size(13).text_color(PAPER.inkSoft).child(s.gapsNone)))
         .when(!isClear, (el) =>
@@ -303,7 +349,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                   h_flex()
                     .gap(8)
                     .items_start()
-                    .child(div().text_size(12).text_color(PAPER.warn).child("—"))
+                    .child(div().mt(3).child(ic("arrow-right", 12, PAPER.warn)))
                     .child(boldLeadText(x, PAPER.ink, 13))
                 )
               )
@@ -1131,11 +1177,455 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
     }
 
     case "artifact_notes":
+      return surfaceCard()
+        .child(subHeading(block.title || s.notesTitle))
+        .children((block.items || []).map((n) => h_flex().gap(7).items_start().child(div().mt(3).child(ic("arrow-right", 12, PAPER.accent))).child(div().flex_1().min_w(0).text_size(13).text_color(PAPER.stone).child(String(n)))));
+
+    // === 14 NEW RICH COMPONENTS (FULL GPUI PARITY!) ===
+    case "comparison_table": {
+      const headers = block.headers || [];
+      const rows = block.rows || [];
+      const recCol = typeof block.recommended_col === "number" ? block.recommended_col : -1;
+      const cellNode = (val, isFirst, isRec) => {
+        const str = String(val ?? "").trim();
+        let inner;
+        if (str === "✓" || str === "PASS" || str === "Evet") {
+          inner = h_flex().gap(4).items_center().child(ic("circle-check", 14, PAPER.ok)).when(str === "Evet", (e) => e.child(div().text_size(12).text_color(PAPER.ok).child("Evet")));
+        } else if (str === "✕" || str === "FAIL" || str === "Hayır") {
+          inner = h_flex().gap(4).items_center().child(ic("x-circle", 14, PAPER.danger)).when(str === "Hayır", (e) => e.child(div().text_size(12).text_color(PAPER.danger).child("Hayır")));
+        } else {
+          inner = div().text_size(12.5).when(isFirst, (e) => e.font_semibold().text_color(PAPER.ink)).when(!isFirst, (e) => e.text_color(PAPER.inkSoft)).child(str);
+        }
+        return div().flex_1().min_w(0).px(8).py(7).when(isRec, (e) => e.bg(PAPER.accentTint)).child(inner);
+      };
+      return surfaceCard()
+        .child(slideHeading(block.title || "Karşılaştırma", null, "table"))
+        .child(
+          v_flex()
+            .w_full()
+            .border_t_1()
+            .border_color(PAPER.ruleStrong)
+            .child(
+              h_flex()
+                .w_full()
+                .bg(PAPER.surface)
+                .border_b_1()
+                .border_color(PAPER.ruleStrong)
+                .children(headers.map((h, i) =>
+                  div()
+                    .flex_1()
+                    .min_w(0)
+                    .px(8)
+                    .py(7)
+                    .when(i === recCol, (e) => e.bg(PAPER.accentTint))
+                    .text_size(11.5)
+                    .font_semibold()
+                    .text_color(i === recCol ? PAPER.accent : PAPER.stone)
+                    .child(String(h || ""))
+                ))
+            )
+            .children(rows.map((r) =>
+              h_flex()
+                .w_full()
+                .border_b_1()
+                .border_color(PAPER.rule)
+                .children((Array.isArray(r) ? r : []).map((c, i) => cellNode(c, i === 0, i === recCol)))
+            ))
+        );
+    }
+
+    case "flow_diagram": {
+      const steps = block.steps || block.nodes || [];
+      const els = [];
+      steps.forEach((st, idx) => {
+        if (idx > 0) els.push(div().flex_none().child(ic("arrow-right", 16, PAPER.ruleStrong)));
+        els.push(
+          v_flex()
+            .flex_1()
+            .min_w(110)
+            .p(10)
+            .rounded(7)
+            .bg(PAPER.bg)
+            .border_1()
+            .border_color(st.tone ? semanticInk(st.tone) : PAPER.ruleStrong)
+            .gap(4)
+            .child(ic(st.icon || "zap", 15, st.tone ? semanticInk(st.tone) : PAPER.accent))
+            .child(div().text_size(12.5).font_semibold().text_color(PAPER.ink).child(String(st.title || st.label || "")))
+            .when(Boolean(st.sub || st.detail), (e) => e.child(div().text_size(11.5).text_color(PAPER.stone).child(String(st.sub || st.detail))))
+        );
+      });
+      return surfaceCard()
+        .child(slideHeading(block.title || "Akış şeması", null, "git-branch"))
+        .child(h_flex().w_full().flex_wrap().items_center().gap(8).children(els));
+    }
+
+    case "metric_delta": {
+      const items = block.items || [];
+      return surfaceCard()
+        .child(slideHeading(block.title || "Önce → Sonra değişim", null, "bar-chart"))
+        .children(items.map((m) => {
+          const pct = typeof m.pct === "number" ? Math.max(0, Math.min(100, m.pct)) : null;
+          const col = semanticInk(m.tone || "ok");
+          return v_flex()
+            .w_full()
+            .gap(4)
+            .py(4)
+            .child(
+              h_flex()
+                .w_full()
+                .flex_wrap()
+                .justify_between()
+                .items_center()
+                .gap(8)
+                .child(div().text_size(13).font_semibold().text_color(PAPER.ink).child(String(m.label || "")))
+                .child(
+                  h_flex()
+                    .gap(6)
+                    .items_center()
+                    .child(div().font_family(MONO).text_size(12).text_color(PAPER.stone).child(String(m.before ?? "")))
+                    .child(ic("arrow-right", 12, PAPER.stone))
+                    .child(div().font_family(MONO).text_size(12.5).font_bold().text_color(col).child(String(m.after ?? "")))
+                    .when(Boolean(m.delta), (e) => e.child(div().px(6).py(1).rounded(8).bg(m.tone === "danger" ? PAPER.dangerTint : m.tone === "warn" ? PAPER.warnTint : PAPER.okTint).text_size(11).font_semibold().text_color(col).child(String(m.delta))))
+                )
+            )
+            .when(pct !== null, (e) =>
+              e.child(div().w_full().h(6).rounded(3).bg(PAPER.surface).child(div().h(6).rounded(3).w(`${pct}%`).bg(col)))
+            )
+            .when(Boolean(m.hint), (e) => e.child(div().text_size(11.5).text_color(PAPER.stone).child(String(m.hint))));
+        }));
+    }
+
+    case "bar_chart": {
+      const items = block.items || [];
+      const maxVal = Math.max(1, ...items.map((x) => Number(x.max || x.value || 0)));
+      const unit = block.unit ? ` ${block.unit}` : "";
+      return surfaceCard()
+        .child(slideHeading(block.title || "Dağılım", null, "bar-chart"))
+        .children(items.map((it) => {
+          const pct = Math.max(3, Math.min(100, Math.round((Number(it.value || 0) / maxVal) * 100)));
+          return h_flex()
+            .w_full()
+            .gap(10)
+            .items_center()
+            .py(3)
+            .child(div().w(125).flex_none().truncate().text_size(12.5).font_medium().text_color(PAPER.inkSoft).child(String(it.label || "")))
+            .child(div().flex_1().h(7).rounded(3).bg(PAPER.surface).child(div().h(7).rounded(3).w(`${pct}%`).bg(semanticInk(it.tone || "accent"))))
+            .child(div().w(62).flex_none().font_family(MONO).text_size(11.5).text_color(PAPER.stone).child(`${it.value ?? 0}${unit}`));
+        }));
+    }
+
+    case "env_matrix": {
+      const envs = block.envs || block.items || [];
+      return surfaceCard()
+        .child(slideHeading(block.title || "Ortam ve makine durumu", null, "server"))
+        .child(
+          h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(10)
+            .children(envs.map((env) => {
+              const st = env.status || "PASS";
+              const col = semanticInk(st);
+              const icName = st === "PASS" ? "circle-check" : st === "FAIL" ? "x-circle" : st === "WARN" ? "alert-triangle" : "clock";
+              return v_flex()
+                .flex_1()
+                .min_w(165)
+                .p(10)
+                .rounded(7)
+                .bg(PAPER.bg)
+                .border_1()
+                .border_color(PAPER.rule)
+                .gap(4)
+                .child(
+                  h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(h_flex().gap(5).items_center().child(ic("server", 13, PAPER.stone)).child(div().text_size(12.5).font_semibold().text_color(PAPER.ink).child(String(env.name || ""))))
+                    .child(h_flex().gap(4).items_center().child(ic(icName, 13, col)).child(div().text_size(11.5).font_semibold().text_color(col).child(st === "PASS" ? "Hazır" : st === "FAIL" ? "Hata" : st === "WARN" ? "Uyarı" : "Bekliyor")))
+                )
+                .when(Boolean(env.version), (e) => e.child(div().font_family(MONO).text_size(11).text_color(PAPER.stone).child(String(env.version))))
+                .when(Boolean(env.detail), (e) => e.child(div().text_size(12).text_color(PAPER.inkSoft).child(String(env.detail))));
+            }))
+        );
+    }
+
+    case "milestone_progress": {
+      const phases = block.phases || block.items || [];
+      const done = phases.filter((p) => p.status === "done").length;
+      return surfaceCard()
+        .child(slideHeading(block.title || "İlerleme durumu", div().px(8).py(2).rounded(10).bg(PAPER.okTint).text_size(11.5).font_semibold().text_color(PAPER.ok).child(`${done} / ${phases.length} tamam`), "list-checks"))
+        .child(
+          h_flex()
+            .w_full()
+            .gap(4)
+            .h(7)
+            .children(phases.map((p) =>
+              div().flex_1().h(7).rounded(3).bg(p.status === "done" ? PAPER.ok : p.status === "active" ? PAPER.accent : PAPER.surface)
+            ))
+        )
+        .child(
+          h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(8)
+            .children(phases.map((p, idx) => {
+              const col = p.status === "done" ? PAPER.ok : p.status === "active" ? PAPER.accent : PAPER.stone;
+              const icName = p.status === "done" ? "circle-check" : p.status === "active" ? "zap" : "clock";
+              return v_flex()
+                .flex_1()
+                .min_w(130)
+                .p(8)
+                .rounded(6)
+                .bg(PAPER.bg)
+                .border_1()
+                .border_color(PAPER.rule)
+                .gap(2)
+                .child(h_flex().gap(5).items_center().child(ic(icName, 13, col)).child(div().text_size(12).font_semibold().text_color(col).child(`${idx + 1}. ${p.label || ""}`)))
+                .when(Boolean(p.note), (e) => e.child(div().text_size(11.5).text_color(PAPER.stone).child(String(p.note))));
+            }))
+        );
+    }
+
+    case "impact_strip":
+      return h_flex()
+        .w_full()
+        .flex_wrap()
+        .gap(10)
+        .children((block.items || []).map((it) =>
+          v_flex()
+            .flex_1()
+            .min_w(150)
+            .p(12)
+            .rounded(8)
+            .bg(PAPER.surfaceHigh)
+            .border_1()
+            .border_color(PAPER.rule)
+            .gap(4)
+            .child(h_flex().gap(6).items_center().child(ic(it.icon || "sparkles", 14, semanticInk(it.tone || "accent"))).child(div().text_size(11.5).font_semibold().text_color(PAPER.stone).child(String(it.label || ""))))
+            .child(div().font_family(SERIF).text_size(17).font_bold().text_color(it.tone ? semanticInk(it.tone) : PAPER.ink).child(String(it.verdict || "")))
+            .when(Boolean(it.detail), (e) => e.child(div().text_size(12).text_color(PAPER.inkSoft).child(String(it.detail))))
+        ));
+
+    case "bento_cards":
       return v_flex()
         .w_full()
-        .gap(6)
-        .child(subHeading(block.title || s.notesTitle))
-        .children((block.items || []).map((n) => div().text_size(13).text_color(PAPER.stone).child(`— ${n}`)));
+        .gap(10)
+        .when(Boolean(block.title), (e) => e.child(slideHeading(block.title, null, "layers")))
+        .child(
+          h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(10)
+            .children((block.items || []).map((it) => {
+              const col = it.tone ? semanticInk(it.tone) : PAPER.accent;
+              return v_flex()
+                .flex_1()
+                .min_w(block.columns === 3 ? 160 : 200)
+                .p(13)
+                .rounded(8)
+                .bg(PAPER.surfaceHigh)
+                .border_1()
+                .border_color(PAPER.rule)
+                .gap(5)
+                .child(
+                  h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(h_flex().gap(5).items_center().child(ic(it.icon || "sparkles", 14, col)).when(Boolean(it.eyebrow), (e) => e.child(div().text_size(11.5).text_color(PAPER.stone).child(String(it.eyebrow)))))
+                    .when(Boolean(it.tag), (e) => e.child(div().px(6).py(1).rounded(8).bg(PAPER.accentTint).text_size(11).font_semibold().text_color(col).child(String(it.tag))))
+                )
+                .child(div().text_size(14).font_semibold().text_color(PAPER.ink).child(String(it.title || "")))
+                .when(it.value != null, (e) => e.child(div().font_family(SERIF).text_size(22).font_bold().text_color(it.tone ? col : PAPER.ink).child(String(it.value))))
+                .when(Boolean(it.body), (e) => e.child(div().text_size(12.5).text_color(PAPER.inkSoft).child(String(it.body))))
+                .when(typeof it.meter_pct === "number", (e) =>
+                  e.child(div().mt(3).w_full().h(6).rounded(3).bg(PAPER.surface).child(div().h(6).rounded(3).w(`${Math.max(0, Math.min(100, it.meter_pct))}%`).bg(col)))
+                );
+            }))
+        );
+
+    case "link_cards":
+      return v_flex()
+        .w_full()
+        .gap(8)
+        .when(Boolean(block.title), (e) => e.child(slideHeading(block.title, null, "external-link")))
+        .child(
+          h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(10)
+            .children((block.items || []).map((l, idx) =>
+              h_flex()
+                .id(`${keyPrefix}-lc-${idx}`)
+                .flex_1()
+                .min_w(200)
+                .p(11)
+                .rounded(8)
+                .bg(PAPER.surfaceHigh)
+                .border_1()
+                .border_color(PAPER.rule)
+                .gap(10)
+                .items_center()
+                .cursor_pointer()
+                .hover((st) => st.border_color(PAPER.accent).bg(PAPER.mat))
+                .on_click(() => { if (l.url) exec("open", [l.url]); })
+                .child(h_flex().size(30).rounded(6).flex_none().items_center().justify_center().bg(PAPER.accentTint).child(ic(l.icon || "globe", 15, PAPER.accent)))
+                .child(
+                  v_flex()
+                    .flex_1()
+                    .min_w(0)
+                    .gap(2)
+                    .child(div().truncate().text_size(13).font_semibold().text_color(PAPER.ink).child(String(l.label || l.url || "")))
+                    .child(div().truncate().text_size(11.5).text_color(PAPER.stone).child(String(l.desc || l.host || String(l.url || "").replace(/^https?:\/\//, ""))))
+                )
+                .child(ic("external-link", 13, PAPER.stone))
+            ))
+        );
+
+    case "callout_quote":
+      return h_flex()
+        .w_full()
+        .p(14)
+        .rounded(8)
+        .bg(PAPER.surfaceHigh)
+        .border_1()
+        .border_color(PAPER.rule)
+        .border_l_2()
+        .border_color(block.tone ? semanticInk(block.tone) : PAPER.accent)
+        .gap(12)
+        .items_start()
+        .child(div().mt(2).child(ic(block.icon || "quote", 17, block.tone ? semanticInk(block.tone) : PAPER.accent)))
+        .child(
+          v_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(4)
+            .when(Boolean(block.label), (e) => e.child(div().text_size(11.5).font_semibold().text_color(PAPER.stone).child(String(block.label))))
+            .child(div().font_family(SERIF).text_size(16).text_color(PAPER.ink).child(String(block.quote || "")))
+            .when(Boolean(block.author), (e) => e.child(div().text_size(12).text_color(PAPER.stone).child(`— ${block.author}`)))
+        );
+
+    case "tree_map": {
+      const renderNodes = (nodes, depth = 0) => (nodes || []).flatMap((n) => {
+        const isDir = n.kind === "dir" || (Array.isArray(n.children) && n.children.length > 0);
+        const row = h_flex()
+          .pl(depth * 16)
+          .py(3)
+          .gap(7)
+          .items_center()
+          .child(ic(isDir ? "folder" : "file-code", 13, isDir ? PAPER.accent : PAPER.stone))
+          .child(div().font_family(MONO).text_size(12).font_medium().text_color(PAPER.ink).child(String(n.name || "")))
+          .when(Boolean(n.note), (e) => e.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(PAPER.stone).child(String(n.note))));
+        return [row, ...(isDir && n.children?.length ? renderNodes(n.children, depth + 1) : [])];
+      });
+      return surfaceCard()
+        .child(slideHeading(block.title || "Yapı ağacı", null, "folder"))
+        .child(v_flex().w_full().gap(1).children(renderNodes(block.nodes || [])));
+    }
+
+    case "annotated_shot": {
+      const rel = view.mediaMap.get(block.path);
+      const pins = Array.isArray(block.pins) ? block.pins : [];
+      const hPx = Math.max(210, Math.min(340, Math.round((view.paneHeight || 760) - 340)));
+      return v_flex()
+        .w_full()
+        .gap(12)
+        .child(slideHeading(block.title || "İşaretli ekran görüntüsü", rel ? textAction(s.zoom, `${keyPrefix}-an-zm`, () => view.openLightbox([{ rel, caption: block.caption || block.title || "" }], 0), { icon: "maximize-2" }) : null, "map-pin"))
+        .child(
+          div()
+            .id(`${keyPrefix}-an-img`)
+            .w_full()
+            .h(hPx)
+            .p(8)
+            .rounded(7)
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(PAPER.mat)
+            .border_1()
+            .border_color(PAPER.rule)
+            .overflow_hidden()
+            .cursor_pointer()
+            .on_click(() => { if (rel) view.openLightbox([{ rel, caption: block.caption || block.title || "" }], 0); })
+            .child(rel ? image(rel).w_full().h(hPx - 16) : div().text_size(12.5).text_color(PAPER.stone).child(s.preloading))
+        )
+        .when(pins.length > 0, (el) =>
+          el.child(
+            h_flex()
+              .w_full()
+              .flex_wrap()
+              .gap(8)
+              .children(pins.map((p, idx) =>
+                h_flex()
+                  .flex_1()
+                  .min_w(180)
+                  .p(9)
+                  .rounded(7)
+                  .bg(PAPER.surfaceHigh)
+                  .border_1()
+                  .border_color(PAPER.rule)
+                  .gap(9)
+                  .items_start()
+                  .child(h_flex().size(20).rounded(10).flex_none().items_center().justify_center().bg(PAPER.accent).text_size(11).font_bold().text_color(PAPER.bg).child(String(idx + 1)))
+                  .child(
+                    v_flex()
+                      .flex_1()
+                      .min_w(0)
+                      .gap(2)
+                      .child(div().text_size(12.5).font_semibold().text_color(PAPER.ink).child(String(p.label || "")))
+                      .when(Boolean(p.detail), (e) => e.child(div().text_size(11.5).text_color(PAPER.stone).child(String(p.detail))))
+                  )
+              ))
+          )
+        );
+    }
+
+    case "qa_accordion":
+      return surfaceCard()
+        .child(slideHeading(block.title || "Akla takılanlar", null, "help-circle"))
+        .children((block.items || []).map((qa, idx) => {
+          const qid = `${keyPrefix}-qa-${idx}`;
+          const expanded = view.expandedIds.has(qid);
+          return v_flex()
+            .w_full()
+            .child(
+              h_flex()
+                .id(qid)
+                .w_full()
+                .py(8)
+                .px(4)
+                .gap(8)
+                .items_center()
+                .cursor_pointer()
+                .hover((st) => st.bg(PAPER.surface))
+                .on_click((_e, c2) => { view.toggleExpand(qid); c2.notify(); })
+                .child(ic("message-circle", 14, PAPER.accent))
+                .child(div().flex_1().min_w(0).text_size(13).font_semibold().text_color(PAPER.ink).child(String(qa.q || "")))
+                .child(div().text_size(11.5).text_color(PAPER.faint).child(expanded ? "Gizle" : "Aç"))
+            )
+            .when(expanded, (e) => e.child(div().pb(10).pl(26).text_size(12.5).text_color(PAPER.inkSoft).child(String(qa.a || ""))))
+            .child(hairline());
+        }));
+
+    case "custom_html":
+      return surfaceCard()
+        .child(
+          slideHeading(
+            block.title || "Özel interaktif sahne",
+            textAction("Tarayıcıda aç", `${keyPrefix}-cx-open`, (_ev, c2) => { c2.spawn(async () => view.openInBrowser()); }, { primary: true, icon: "globe" }),
+            "sparkles"
+          )
+        )
+        .when(Boolean(block.fallback_summary), (e) => e.child(div().text_size(13.5).text_color(PAPER.inkSoft).child(String(block.fallback_summary))))
+        .when(Array.isArray(block.fallback_bullets) && block.fallback_bullets.length > 0, (e) =>
+          e.child(
+            v_flex()
+              .gap(5)
+              .children(block.fallback_bullets.map((line) =>
+                h_flex().gap(8).items_start().child(div().mt(3).child(ic("arrow-right", 12, PAPER.accent))).child(boldLeadText(line, PAPER.inkSoft, 13))
+              ))
+          )
+        )
+        .child(div().text_size(11.5).text_color(PAPER.stone).child("Bu kartta özel HTML/SVG sahne var — tam interaktif görünüm için yukarıdan Tarayıcıda aç'a tıkla."));
 
     default:
       return null;

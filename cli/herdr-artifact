@@ -22,8 +22,25 @@ const VALID_BLOCKS = new Set([
   "story_steps", "media_gallery", "media_clip", "file_changes",
   "key_diff", "audit_findings", "security_scorecard", "perf_waterfall",
   "decision_card", "assumptions_list", "risk_callout", "deploy_status",
-  "timeline", "live_links", "next_actions_picker", "artifact_notes"
+  "timeline", "live_links", "next_actions_picker", "artifact_notes",
+  "comparison_table", "flow_diagram", "metric_delta", "link_cards",
+  "bento_cards", "custom_html", "milestone_progress", "impact_strip",
+  "callout_quote", "tree_map", "env_matrix", "bar_chart",
+  "annotated_shot", "qa_accordion"
 ]);
+
+const AI_CLICHE_PATTERNS = [
+  /tamamen giderildi/i,
+  /eksiksiz tamamland/i,
+  /ger[cç]ek ortal[ıi] diyalog/i,
+  /geri kazan[ıi]lan alan/i,
+  /ba[sş]ar[ıi]yla tamamlanm[ıi][sş]t[ıi]r/i,
+  /sorunsuz bir [sş]ekilde/i,
+  /kapsaml[ıi] bir [sş]ekilde/i,
+  /optimizasyon sa[gğ]land/i
+];
+
+const SLIDE1_CODE_JARGON = /\b([a-z0-9_-]+\.(?:json|js|mjs|ts|tsx|py|css|html|sh|md|rs|go)|cx\.(?:spawn|timer|notify)|AsyncContext|useEffect|close hook|root blok|\d{2,4}px)\b/i;
 
 const STORE_ROOT = path.join(os.homedir(), ".herdr-artifacts");
 const CONFIG_PATH = path.join(os.homedir(), ".config", "herdr-artifact", "config.json");
@@ -102,11 +119,11 @@ function autoBucketBlocks(blocks) {
     kanit: { id: "kanit", label: "Kanıt & Eksik", blocks: [] },
     sonraki: { id: "sonraki", label: "Sonraki Adımlar", blocks: [] }
   };
-  const visualTypes = new Set(["screenshot_scrub", "before_after", "story_steps", "media_gallery", "media_clip"]);
+  const visualTypes = new Set(["screenshot_scrub", "before_after", "annotated_shot", "story_steps", "media_gallery", "media_clip"]);
   const proofTypes = new Set([
     "proof_matrix", "unverified_gaps", "check_suite", "command_receipt",
     "api_probe", "mcp_tool_matrix", "file_changes", "key_diff",
-    "audit_findings", "security_scorecard", "perf_waterfall"
+    "audit_findings", "security_scorecard", "perf_waterfall", "env_matrix"
   ]);
   for (const b of blocks || []) {
     if (b.type === "next_actions_picker") buckets.sonraki.blocks.push(b);
@@ -165,7 +182,7 @@ function validateArtifact(raw) {
   let hasGaps = false;
   for (const b of blocks) {
     if (!b || !VALID_BLOCKS.has(b.type)) {
-      errors.push(`Bilinmeyen blok türü: "${b?.type}". 28 katalog bloğundan birini kullan.`);
+      errors.push(`Bilinmeyen blok türü: "${b?.type}". 42 katalog bloğundan birini kullan.`);
     }
     if (b?.type === "proof_matrix") hasProof = true;
     if (b?.type === "unverified_gaps") hasGaps = true;
@@ -185,6 +202,29 @@ function validateArtifact(raw) {
   if (!hasGaps) {
     warnings.push("unverified_gaps bloğu eksik — kanıtlanamayan noktaları (veya boş liste) ekle.");
   }
+
+  // Human-voice & anti-AI-slop linter on Slide 1
+  const slide1Texts = [art.title, art.bluf];
+  const firstCard = art.cards?.[0];
+  for (const b of firstCard?.blocks || []) {
+    if (b.type === "bluf_summary") {
+      if (b.headline) slide1Texts.push(b.headline);
+      if (Array.isArray(b.bullets)) slide1Texts.push(...b.bullets);
+    }
+  }
+  const slide1Joined = slide1Texts.filter(Boolean).join(" \n ");
+  for (const rx of AI_CLICHE_PATTERNS) {
+    const m = slide1Joined.match(rx);
+    if (m) warnings.push(`Slayt 1 AI/robot kalıbı içeriyor ("${m[0]}") — daha doğal insan diliyle yaz.`);
+  }
+  const jarg = slide1Joined.match(SLIDE1_CODE_JARGON);
+  if (jarg) {
+    warnings.push(`Slayt 1 kod/dosya jargonu içeriyor ("${jarg[0]}") — teknik terimleri Kanıt kartına taşı, kapak sade kalsın.`);
+  }
+  if (art.bluf && art.bluf.length > 180) {
+    warnings.push(`bluf 180 karakterden uzun (${art.bluf.length}) — tek nefeslik sade bir cümle yap.`);
+  }
+
   return { ok: errors.length === 0, errors, warnings, artifact: art };
 }
 
@@ -201,6 +241,8 @@ function collectMediaPaths(artifact) {
     } else if (obj.type === "before_after") {
       if (obj.before?.path) refs.push({ holder: obj.before, key: "path" });
       if (obj.after?.path) refs.push({ holder: obj.after, key: "path" });
+    } else if (obj.type === "annotated_shot") {
+      if (obj.path) refs.push({ holder: obj, key: "path" });
     } else if (obj.type === "story_steps" && Array.isArray(obj.steps)) {
       for (const s of obj.steps) if (s?.image) refs.push({ holder: s, key: "image" });
     } else if (obj.type === "media_gallery" && Array.isArray(obj.items)) {
@@ -239,7 +281,7 @@ function cmdPublish(inputPath, flags) {
     process.exit(1);
   }
   const art = res.artifact;
-  const cwd = flags.cwd ? path.resolve(flags.cwd) : (art.cwd || process.cwd());
+  const cwd = (flags.cwd || flags.repo) ? path.resolve(flags.cwd || flags.repo) : (art.cwd || process.cwd());
   art.cwd = cwd;
 
   // Cross-verify git claims against real repository when available
@@ -494,6 +536,193 @@ function cmdList() {
   console.log(JSON.stringify(items, null, 2));
 }
 
+function extractJsonObject(text) {
+  const cleaned = String(text || "").trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```\s*$/i, "")
+    .trim();
+  try { return JSON.parse(cleaned); } catch {}
+  const first = cleaned.indexOf("{");
+  const last = cleaned.lastIndexOf("}");
+  if (first >= 0 && last > first) {
+    return JSON.parse(cleaned.slice(first, last + 1));
+  }
+  throw new Error("Crafter geçerli JSON nesnesi döndürmedi.");
+}
+
+function loadCrafterPromptBody() {
+  const candidates = [
+    path.join(os.homedir(), ".claude", "agents", "herdr-artifact-crafter.md"),
+    path.join(__dirname, "agents", "herdr-artifact-crafter.md"),
+    path.join(__dirname, "..", "agents", "herdr-artifact-crafter.md")
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      const txt = fs.readFileSync(p, "utf8");
+      return txt.replace(/^---[\s\S]*?---\s*/, "").trim();
+    }
+  }
+  return "";
+}
+
+function runCrafterModel(promptText, opts = {}) {
+  const effort = opts.effort || "medium";
+  const model = opts.model || "sonnet";
+  const preferEngine = opts.engine || process.env.HERDR_CRAFTER_ENGINE || "claude";
+  const claudeAgentFile = path.join(os.homedir(), ".claude", "agents", "herdr-artifact-crafter.md");
+  const hasClaudeAgent = fs.existsSync(claudeAgentFile);
+
+  if (preferEngine !== "agy") {
+    try {
+      const args = [
+        "-p",
+        "--model", model,
+        "--effort", effort,
+        "--tools", "",
+        "--output-format", "json"
+      ];
+      if (hasClaudeAgent) {
+        args.push("--agent", "herdr-artifact-crafter");
+      } else {
+        const sys = loadCrafterPromptBody();
+        if (sys) args.push("--system-prompt", sys);
+      }
+      const raw = execFileSync("claude", args, {
+        input: promptText,
+        encoding: "utf8",
+        timeout: 110000,
+        maxBuffer: 8 * 1024 * 1024,
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+      const env = JSON.parse(raw);
+      const text = typeof env.result === "string" ? env.result : raw;
+      return { engine: `claude:${model}:${effort}`, parsed: extractJsonObject(text) };
+    } catch (err) {
+      if (preferEngine === "claude-only") throw err;
+      console.error(`[UYARI] claude crafter başarısız (${String(err.message || err).slice(0, 120)}), agy fallback deneniyor...`);
+    }
+  }
+
+  // Fallback: Antigravity Gemini 4 Hydrogen Medium
+  const sys = loadCrafterPromptBody();
+  const fullPrompt = `${sys}\n\n${promptText}`;
+  const raw = execFileSync("agy", [
+    "--model", "gemini-4-hydrogen-medium",
+    "--output-format", "json",
+    "--disable-slash-commands",
+    "--print-timeout", "90s",
+    "-p", fullPrompt
+  ], {
+    encoding: "utf8",
+    timeout: 110000,
+    maxBuffer: 8 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  let text = raw;
+  try {
+    const env = JSON.parse(raw);
+    text = env.response || env.result || env.text || env.content || raw;
+  } catch {}
+  return { engine: "agy:gemini-4-hydrogen-medium", parsed: extractJsonObject(text) };
+}
+
+function cmdCraft(posArg, flags) {
+  let handoff = "";
+  const fileArg = flags.handoff || posArg;
+  if (fileArg && fs.existsSync(fileArg)) {
+    handoff = fs.readFileSync(path.resolve(fileArg), "utf8");
+  } else if (!process.stdin.isTTY) {
+    handoff = fs.readFileSync(0, "utf8");
+  }
+  if (!handoff.trim()) {
+    console.error("[HATA] Handoff metni gerekli (--handoff <dosya> veya stdin üzerinden ver).");
+    process.exit(1);
+  }
+
+  const cwd = (flags.cwd || flags.repo) ? path.resolve(flags.cwd || flags.repo) : process.cwd();
+  const terminalId = flags.terminal || process.env.HC_TERMINAL_ID || null;
+  const probed = flags.noGitCheck ? null : probeGit(cwd);
+  const recentCommits = probed ? runGit(["log", "-n", "4", "--oneline"], cwd) : null;
+  const diffStat = probed ? runGit(["diff", "--stat", "HEAD~1"], cwd) : null;
+
+  const mediaList = flags.media
+    ? String(flags.media).split(",").map((s) => s.trim()).filter(Boolean)
+    : [];
+
+  const promptXml = [
+    `<artifact_handoff>`,
+    `<repo_context>`,
+    `  <cwd>${cwd}</cwd>`,
+    `  <terminal>${terminalId || ""}</terminal>`,
+    probed ? `  <git branch="${probed.branch}" commit="${probed.commit}" main_merged="${probed.main_merged}" pushed="${probed.pushed}" clean="${probed.clean}" repo="${probed.repoName}" />` : `  <git unavailable="true" />`,
+    recentCommits ? `  <recent_commits>\n${recentCommits}\n  </recent_commits>` : "",
+    diffStat ? `  <diff_stat>\n${diffStat}\n  </diff_stat>` : "",
+    mediaList.length ? `  <media_files>\n${mediaList.map((m) => `    <file>${path.resolve(m)}</file>`).join("\n")}\n  </media_files>` : "",
+    `</repo_context>`,
+    `<raw_handoff>`,
+    handoff.trim(),
+    `</raw_handoff>`,
+    `<instruction>`,
+    `Bu ham handoff'tan 42 komponentli (veya özel sahne gerekiyorsa custom_html'li) canlı, kanka-anlat samimiyetinde, sıfır AI kokulu Herdr Story Deck JSON'u üret.`,
+    `Önce taslağı zihninde kur, sonra 2. aşama AI koku testinden geçir (Slayt 1'de kod/dosya adı, piksel veya robot kalıbı kalmasın). Sadece ham JSON döndür.`,
+    `</instruction>`,
+    `</artifact_handoff>`
+  ].filter(Boolean).join("\n");
+
+  let result = runCrafterModel(promptXml, { model: flags.model || "sonnet", effort: flags.effort || "medium", engine: flags.engine });
+  let check = validateArtifact(result.parsed);
+
+  // Automatic 2nd-pass repair if schema errors or AI-slop/Slide-1 jargon warnings were caught
+  const needsRepair = !check.ok || (!flags.noSecondPass && check.warnings.some((w) => w.includes("Slayt 1") || w.includes("Bilinmeyen")));
+  if (needsRepair) {
+    const repairPrompt = [
+      `<repair_request>`,
+      `<issues>`,
+      ...[...check.errors.map((e) => `HATA: ${e}`), ...check.warnings.map((w) => `UYARI: ${w}`)].map((x) => `  - ${x}`),
+      `</issues>`,
+      `<previous_json>`,
+      JSON.stringify(result.parsed, null, 2),
+      `</previous_json>`,
+      `<instruction>Yukarıdaki tüm hata ve Slayt 1 AI-koku/jargon uyarılarını temizleyip düzeltilmiş ham JSON'u döndür. Sadece ham JSON.</instruction>`,
+      `</repair_request>`
+    ].join("\n");
+    try {
+      result = runCrafterModel(repairPrompt, { model: flags.model || "sonnet", effort: "low", engine: flags.engine });
+      check = validateArtifact(result.parsed);
+    } catch {}
+  }
+
+  if (!check.ok) {
+    for (const e of check.errors) console.error(`[HATA] ${e}`);
+    process.exit(1);
+  }
+
+  const tmpPath = flags.out
+    ? path.resolve(flags.out)
+    : path.join(os.tmpdir(), `herdr-crafted-${Date.now()}-${crypto.randomBytes(2).toString("hex")}.json`);
+  fs.writeFileSync(tmpPath, JSON.stringify(check.artifact, null, 2), "utf8");
+
+  if (flags.dryRun || flags.out) {
+    console.log(JSON.stringify({
+      ok: true,
+      engine: result.engine,
+      out: tmpPath,
+      warnings: check.warnings,
+      cards: check.artifact.cards.length,
+      blocks: allBlocks(check.artifact).length
+    }, null, 2));
+    return;
+  }
+
+  // Publish directly to the originating Herdr tab & clean up temp file
+  console.error(`[CRAFTER] ${result.engine} → ${check.artifact.cards.length} kart, ${allBlocks(check.artifact).length} blok`);
+  try {
+    cmdPublish(tmpPath, { cwd, terminal: terminalId, noLabel: flags.noLabel, noGitCheck: flags.noGitCheck });
+  } finally {
+    try { fs.unlinkSync(tmpPath); } catch {}
+  }
+}
+
 function parseArgs(argv) {
   const pos = [];
   const flags = {};
@@ -522,8 +751,9 @@ if (!cmd || cmd === "help" || flags.help) {
   console.log(`herdr-artifact — Herdr Evrensel Artifact CLI
 
 Kullanım:
+  herdr-artifact craft [--handoff <file> | stdin] [--repo <dir>] [--terminal <id>] [--media a.png,b.png] [--model sonnet] [--effort medium] [--dry-run]
   herdr-artifact validate <artifact.json>
-  herdr-artifact publish <artifact.json> [--cwd <dir>] [--terminal <id>] [--no-label] [--no-git-check]
+  herdr-artifact publish <artifact.json> [--repo <dir>] [--terminal <id>] [--no-label] [--no-git-check]
   herdr-artifact render-html <artifact.json> [--out <file.html>] [--mode inline|relative]
   herdr-artifact preview <artifact.json> [--port <n>] [--seconds <n>] [--no-open]
   herdr-artifact share <artifact.json> [--ttl 30d|permanent]
@@ -531,7 +761,8 @@ Kullanım:
   process.exit(0);
 }
 
-if (cmd === "validate") cmdValidate(pos[1]);
+if (cmd === "craft") cmdCraft(pos[1], flags);
+else if (cmd === "validate") cmdValidate(pos[1]);
 else if (cmd === "publish") cmdPublish(pos[1], flags);
 else if (cmd === "render-html") cmdRenderHtml(pos[1], flags);
 else if (cmd === "preview") cmdPreview(pos[1], flags);

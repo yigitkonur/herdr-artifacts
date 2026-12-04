@@ -73,8 +73,8 @@ export function computePlan(env, selections) {
   const lang = selections.lang === "en" ? "en" : "tr";
 
   if (selections.cliAndSkill) {
-    actions.push({ kind: "copy", label: "Skill + 28 Komponent Kataloğu", target: path.join(homeDir, ".agents", "skills", "herdr-artifact") });
-    actions.push({ kind: "copy", label: "herdr-artifact CLI", target: path.join(homeDir, ".local", "bin", "herdr-artifact") });
+    actions.push({ kind: "copy", label: "Skill + 42 Komponent Kataloğu", target: path.join(homeDir, ".agents", "skills", "herdr-artifact") });
+    actions.push({ kind: "copy", label: "herdr-artifact CLI + Dedicated Crafter Agent", target: path.join(homeDir, ".local", "bin", "herdr-artifact") });
   }
   if (selections.herdrMods) {
     for (const m of ["artifact-hub", "artifact-pane", "artifact-history"]) {
@@ -122,7 +122,15 @@ export function applyPlan(env, selections, { dryRun = false } = {}) {
       fs.chmodSync(path.join(libDir, "herdr-artifact"), 0o755);
       try { fs.unlinkSync(act.target); } catch {}
       fs.symlinkSync(path.join(libDir, "herdr-artifact"), act.target);
-      results.push({ ok: true, label: act.label, target: act.target, note: "symlinked" });
+      const crafterSrc = path.join(REPO_ROOT, "agents", "herdr-artifact-crafter.md");
+      if (fs.existsSync(crafterSrc)) {
+        fs.mkdirSync(path.join(libDir, "agents"), { recursive: true });
+        fs.copyFileSync(crafterSrc, path.join(libDir, "agents", "herdr-artifact-crafter.md"));
+        const claudeAgentsDir = path.join(homeDir, ".claude", "agents");
+        fs.mkdirSync(claudeAgentsDir, { recursive: true });
+        fs.copyFileSync(crafterSrc, path.join(claudeAgentsDir, "herdr-artifact-crafter.md"));
+      }
+      results.push({ ok: true, label: act.label, target: act.target, note: "symlinked + crafter agent" });
     } else if (act.kind === "mod") {
       const modName = path.basename(act.target);
       copyDirSync(path.join(REPO_ROOT, "mods", modName), act.target);
