@@ -3,8 +3,8 @@
 // Heavy visual blocks (before_after, screenshot_scrub, media_gallery) automatically receive
 // their own dedicated full-pane Story slides so nothing is ever clipped below the fold.
 
-import { View, div, image } from "gpui-kit";
-import { v_flex, h_flex, Input, InputState } from "gpui-base";
+import { View, div, image, svg } from "gpui-kit";
+import { v_flex, h_flex, Input, InputState, TextView } from "gpui-base";
 import {
   appHome, checking, closeOverlay, exec, home, notify, openOverlay,
   panes, props, readTextFile, run, setShared, shared, terminals, writeTextFile
@@ -653,23 +653,30 @@ export default class ArtifactPane extends View {
     const s = tr(this.lang);
     return v_flex()
       .w_full()
-      .max_h(240)
+      .max_h(320)
       .flex_none()
       .border_t_1()
       .border_color(PAPER.ruleStrong)
       .bg(PAPER.surfaceHigh)
       .child(
         h_flex()
-          .px(24)
+          .px(18)
           .py(7)
           .items_center()
           .justify_between()
           .border_b_1()
           .border_color(PAPER.rule)
-          .child(div().text_size(12).font_semibold().text_color(PAPER.ink).child("Artifact sohbeti"))
           .child(
             h_flex()
-              .gap(8)
+              .gap(7)
+              .items_center()
+              .when(this.chatBusy, (e) => e.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(PAPER.accent).spin(850)))
+              .when(!this.chatBusy, (e) => e.child(ic("message-circle", 13, PAPER.accent)))
+              .child(div().text_size(12).font_semibold().text_color(PAPER.ink).child("Artifact sohbeti"))
+          )
+          .child(
+            h_flex()
+              .gap(6)
               .child(textAction(s.clearChat, "chat-clear", (_e, c2) => { this.chatMessages = []; this.chatOpen = false; c2.notify(); }))
               .child(textAction(this.chatOpen ? "Gizle" : "Göster", "chat-fold", (_e, c2) => { this.chatOpen = !this.chatOpen; c2.notify(); }))
           )
@@ -681,19 +688,41 @@ export default class ArtifactPane extends View {
             .flex_1()
             .min_h(0)
             .overflow_y_scrollbar()
-            .px(24)
+            .px(18)
             .py(10)
             .gap(10)
             .children(
               this.chatMessages.map((m) =>
                 v_flex()
+                  .w_full()
                   .pl(12)
-                  .py(6)
+                  .pr(8)
+                  .py(7)
+                  .rounded(6)
+                  .bg(m.role === "user" ? PAPER.surface : PAPER.bg)
                   .border_l_2()
                   .border_color(m.role === "user" ? PAPER.ink : PAPER.accent)
-                  .gap(4)
-                  .child(div().text_size(11).font_semibold().text_color(m.role === "user" ? PAPER.stone : PAPER.accent).child(m.role === "user" ? "Sen" : "Asistan"))
-                  .child(div().text_size(13).text_color(PAPER.ink).child(String(m.text || "")))
+                  .gap(5)
+                  .child(
+                    h_flex()
+                      .gap(6)
+                      .items_center()
+                      .child(div().text_size(11).font_semibold().text_color(m.role === "user" ? PAPER.stone : PAPER.accent).child(m.role === "user" ? "Sen" : "Asistan"))
+                  )
+                  .child(
+                    m.role === "assistant"
+                      ? div()
+                          .w_full()
+                          .text_size(13)
+                          .text_color(PAPER.ink)
+                          .child(
+                            TextView.markdown(`chat-md-${m.id}`, String(m.text || ""))
+                              .selectable(true)
+                              .raw_html(false)
+                              .on_link_click((url) => exec("open", [url]))
+                          )
+                      : div().w_full().text_size(13).text_color(PAPER.ink).child(String(m.text || ""))
+                  )
                   .when(Boolean(m.proposal), (e2) => {
                     const pr = m.proposal;
                     const editing = this.editingProposalId === m.id;
@@ -757,7 +786,45 @@ export default class ArtifactPane extends View {
                   })
               )
             )
-            .when(this.chatBusy, (e2) => e2.child(div().text_size(12.5).text_color(PAPER.stone).child(s.asking)))
+            .when(this.chatBusy, (e2) =>
+              e2.child(
+                v_flex()
+                  .w_full()
+                  .pl(12)
+                  .pr(10)
+                  .py(9)
+                  .rounded(6)
+                  .bg(PAPER.bg)
+                  .border_l_2()
+                  .border_color(PAPER.accent)
+                  .gap(7)
+                  .child(
+                    h_flex()
+                      .gap(8)
+                      .items_center()
+                      .child(svg("mods/workspace-chrome/spinner.svg").size(13).flex_none().text_color(PAPER.accent).spin(850))
+                      .child(
+                        div()
+                          .text_size(12)
+                          .font_medium()
+                          .text_color(PAPER.accent)
+                          .frames(
+                            this.lang === "en"
+                              ? ["Reading artifact & session…", "Inspecting context…", "Drafting reply…"]
+                              : ["Raporu ve oturumu okuyor…", "İlgili satırlara bakıyor…", "Yanıtı hazırlıyor…"],
+                            1500
+                          )
+                      )
+                  )
+                  .child(
+                    v_flex()
+                      .w_full()
+                      .gap(5)
+                      .child(div().w("82%").h(8).rounded(4).bg(PAPER.rule).loop("opacity", { from: 0.28, to: 0.78, period: 1100, easing: "ease-in-out" }))
+                      .child(div().w("58%").h(8).rounded(4).bg(PAPER.rule).loop("opacity", { from: 0.72, to: 0.25, period: 1100, easing: "ease-in-out" }))
+                  )
+              )
+            )
         )
       );
   }
@@ -896,35 +963,112 @@ export default class ArtifactPane extends View {
             .child(
               h_flex()
                 .w_full()
-                .min_h(34)
+                .h(38)
                 .px(16)
-                .py(5)
-                .gap(7)
-                .flex_wrap()
+                .gap(8)
                 .items_center()
-                .child(ic(art.status === "KARAR HAZIR" ? "help-circle" : art.status === "DIŞ ENGEL" ? "alert-triangle" : "circle-check", 14, statusColor))
-                .child(div().text_size(12).font_semibold().text_color(statusColor).child(statusText))
-                .when(art.git?.main_merged === true, (e2) => e2.child(div().text_size(12).text_color(PAPER.ok).child(s.onMain)))
-                .when(art.git?.main_merged === false, (e2) => e2.child(div().text_size(12).font_medium().text_color(PAPER.warn).child(s.notOnMain)))
-                .child(div().text_size(11.5).text_color(stale ? PAPER.warn : PAPER.faint).child(stale ? `${s.stale} (${formatAge(art.created_at, this.lang)})` : formatAge(art.created_at, this.lang)))
+                // Clean status icon only (zero redundant "Tamamlandı" word!)
+                .child(
+                  h_flex()
+                    .id("art-status-ic")
+                    .size(22)
+                    .rounded(11)
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .bg(art.status === "KARAR HAZIR" ? PAPER.warnTint : art.status === "DIŞ ENGEL" ? PAPER.dangerTint : PAPER.okTint)
+                    .tooltip(statusText)
+                    .child(ic(art.status === "KARAR HAZIR" ? "help-circle" : art.status === "DIŞ ENGEL" ? "alert-triangle" : "circle-check", 13.5, statusColor))
+                )
+                .when(art.git?.main_merged === true, (e2) => e2.child(div().flex_none().text_size(12).font_medium().text_color(PAPER.ok).child(s.onMain)))
+                .when(art.git?.main_merged === false, (e2) => e2.child(div().flex_none().text_size(12).font_medium().text_color(PAPER.warn).child(s.notOnMain)))
+                .child(div().flex_none().text_size(11.5).text_color(stale ? PAPER.warn : PAPER.faint).child(stale ? `${s.stale} · ${formatAge(art.created_at, this.lang)}` : formatAge(art.created_at, this.lang)))
                 .when(history.length > 1, (e2) =>
                   e2.child(textAction(`v${art.revision || history.length}`, "art-ver-btn", (_ev, c2) => {
                     this.versionMenuOpen = !this.versionMenuOpen;
                     c2.notify();
-                  }))
+                  }, { tooltip: "Sürüm geçmişi" }))
                 )
                 .child(div().flex_1())
-                .child(textAction(this.verticalMode ? s.storyView : s.allView, "mode-v-toggle", (_ev, c2) => {
-                  this.verticalMode = !this.verticalMode;
-                  c2.notify();
-                }, { active: this.verticalMode, icon: "layers", iconSize: 12 }))
-                .child(textAction(s.browser, "btn-browser", (_ev, c2) => { c2.spawn(async () => this.openInBrowser()); }, { icon: "globe", iconSize: 12 }))
-                .child(textAction(this.sharing ? "…" : (this.shareUrl ? "Link hazır" : s.share), "btn-share", (_ev, c2) => {
-                  this.shareMenuOpen = !this.shareMenuOpen;
-                  c2.notify();
-                }, { active: Boolean(this.shareUrl || this.shareMenuOpen), icon: "share-2", iconSize: 12 }))
-                .child(textAction(s.markRead, "btn-mark-read", () => this.markReadAndClose(false)))
-                .child(textAction(s.finish, "btn-ack-finish", () => this.markReadAndClose(true), { primary: true, icon: "check", iconSize: 12 }))
+                // Clear 2-icon segmented view switcher: Kart görünümü vs Tam sayfa (replaces vague "Tümü")
+                .when(slides.length > 1, (e2) =>
+                  e2.child(
+                    h_flex()
+                      .flex_none()
+                      .p(2)
+                      .gap(1)
+                      .rounded(6)
+                      .bg(PAPER.surface)
+                      .border_1()
+                      .border_color(PAPER.rule)
+                      .child(
+                        h_flex()
+                          .id("mode-cards-btn")
+                          .size(22)
+                          .rounded(4)
+                          .items_center()
+                          .justify_center()
+                          .cursor_pointer()
+                          .tooltip("Kart görünümü (V)")
+                          .when(!this.verticalMode, (e3) => e3.bg(PAPER.surfaceHigh))
+                          .hover((st) => st.bg(PAPER.surfaceHigh))
+                          .on_click((_ev, c2) => { this.verticalMode = false; c2.notify(); })
+                          .child(ic("columns", 12.5, !this.verticalMode ? PAPER.ink : PAPER.stone))
+                      )
+                      .child(
+                        h_flex()
+                          .id("mode-full-btn")
+                          .size(22)
+                          .rounded(4)
+                          .items_center()
+                          .justify_center()
+                          .cursor_pointer()
+                          .tooltip("Tam sayfa görünümü (V)")
+                          .when(this.verticalMode, (e3) => e3.bg(PAPER.surfaceHigh))
+                          .hover((st) => st.bg(PAPER.surfaceHigh))
+                          .on_click((_ev, c2) => { this.verticalMode = true; c2.notify(); })
+                          .child(ic("layers", 12.5, this.verticalMode ? PAPER.accent : PAPER.stone))
+                      )
+                  )
+                )
+                // Single Share button with native spinning SVG while uploading (replaces redundant Browser + Share)
+                .child(
+                  h_flex()
+                    .id("btn-share")
+                    .flex_none()
+                    .h(26)
+                    .px(8)
+                    .gap(5)
+                    .rounded(5)
+                    .items_center()
+                    .cursor_pointer()
+                    .tooltip(this.shareUrl ? "Paylaşım linki hazır" : "Web'de paylaş (30 gün / Kalıcı)")
+                    .when(Boolean(this.shareUrl || this.shareMenuOpen), (e2) => e2.bg(PAPER.accentTint))
+                    .hover((st) => st.bg(this.shareMenuOpen ? PAPER.accentTint : PAPER.surface))
+                    .on_click((_ev, c2) => { this.shareMenuOpen = !this.shareMenuOpen; c2.notify(); })
+                    .child(
+                      this.sharing
+                        ? svg("mods/workspace-chrome/spinner.svg").size(12.5).flex_none().text_color(PAPER.accent).spin(850)
+                        : ic("share-2", 12.5, Boolean(this.shareUrl || this.shareMenuOpen) ? PAPER.accent : PAPER.stone)
+                    )
+                    .child(div().text_size(12).font_medium().text_color(Boolean(this.shareUrl || this.shareMenuOpen) ? PAPER.accent : PAPER.stone).child(this.sharing ? "Yükleniyor" : (this.shareUrl ? "Link" : s.share)))
+                )
+                // Quiet icon-only "Mark Read & Close" + ONE clear primary "Bitir" button
+                .child(
+                  h_flex()
+                    .id("btn-mark-read")
+                    .size(26)
+                    .flex_none()
+                    .rounded(5)
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .tooltip("Okundu işaretle ve kapat (arşivlemeden)")
+                    .hover((st) => st.bg(PAPER.surface))
+                    .on_click(() => this.markReadAndClose(false))
+                    .child(ic("eye", 13.5, PAPER.stone))
+                )
+                .child(textAction(s.finish, "btn-ack-finish", () => this.markReadAndClose(true), { primary: true, icon: "check", iconSize: 12, tooltip: "Anladım · Arşivle ve kapat" }))
             )
             .child(hairline())
             .when(this.shareMenuOpen, (e2) =>
@@ -983,10 +1127,24 @@ export default class ArtifactPane extends View {
         )
       )
 
-      // 2. FULL-PANE STORY SLIDE (with floating left/right edge arrows!)
+      // 2. FULL-PANE STORY SLIDE (animated loading skeleton + floating left/right edge arrows!)
       .child(
         this.loading
-          ? h_flex().flex_1().items_center().justify_center().text_size(13.5).text_color(PAPER.stone).child(s.loading)
+          ? v_flex()
+              .flex_1()
+              .p(32)
+              .gap(14)
+              .justify_center()
+              .child(
+                h_flex()
+                  .gap(9)
+                  .items_center()
+                  .child(svg("mods/workspace-chrome/spinner.svg").size(15).flex_none().text_color(PAPER.accent).spin(850))
+                  .child(div().text_size(13).font_medium().text_color(PAPER.stone).child(s.loading))
+              )
+              .child(div().w("68%").h(22).rounded(5).bg(PAPER.surface).loop("opacity", { from: 0.35, to: 0.85, period: 1100, easing: "ease-in-out" }))
+              .child(div().w("90%").h(12).rounded(4).bg(PAPER.surface).loop("opacity", { from: 0.75, to: 0.3, period: 1100, easing: "ease-in-out" }))
+              .child(div().w("74%").h(12).rounded(4).bg(PAPER.surface).loop("opacity", { from: 0.35, to: 0.85, period: 1100, easing: "ease-in-out" }))
           : this.error
             ? div().flex_1().p(28).text_size(13.5).text_color(PAPER.danger).child(this.error)
             : div()
@@ -1183,46 +1341,83 @@ export default class ArtifactPane extends View {
       // 4. EXPANDABLE CHAT DRAWER
       .when(this.chatMessages.length > 0 || this.chatBusy, (el) => el.child(this.renderChatDrawer(cx)))
 
-      // 5. CALM BOTTOM DOCK (responsive wrap on narrow split panes so input never crushes!)
+      // 5. CALM BOTTOM DOCK (segmented mode pill + roomy input + spinning submit state)
       .when(Boolean(art) && !this.loading, (el) =>
         el.child(
           h_flex()
             .w_full()
             .flex_none()
-            .flex_wrap()
-            .px(14)
+            .px(12)
             .py(8)
-            .gap(6)
+            .gap(7)
             .items_center()
             .bg(PAPER.surface)
             .border_t_1()
             .border_color(PAPER.rule)
-            .child(textAction(selCount > 0 ? `${s.modeSend} (${selCount})` : s.modeSend, "bar-mode-send", (_ev, c2) => {
-              this.chatMode = "send";
-              this.syncInputPlaceholder();
-              c2.notify();
-            }, { active: this.chatMode === "send", icon: "terminal", iconSize: 12 }))
-            .child(textAction(s.modeAsk, "bar-mode-ask", (_ev, c2) => {
-              this.chatMode = "ask";
-              this.syncInputPlaceholder();
-              c2.notify();
-            }, { active: this.chatMode === "ask", icon: "message-circle", iconSize: 12 }))
+            .child(
+              h_flex()
+                .flex_none()
+                .p(2)
+                .gap(2)
+                .rounded(7)
+                .bg(PAPER.bg)
+                .border_1()
+                .border_color(PAPER.rule)
+                .child(
+                  h_flex()
+                    .id("bar-mode-send")
+                    .h(24)
+                    .px(7)
+                    .gap(4)
+                    .rounded(5)
+                    .items_center()
+                    .cursor_pointer()
+                    .when(this.chatMode === "send", (e) => e.bg(PAPER.accentTint))
+                    .hover((st) => st.bg(this.chatMode === "send" ? PAPER.accentTint : PAPER.surface))
+                    .on_click((_ev, c2) => {
+                      this.chatMode = "send";
+                      this.syncInputPlaceholder();
+                      c2.notify();
+                    })
+                    .child(ic("terminal", 12, this.chatMode === "send" ? PAPER.accent : PAPER.stone))
+                    .child(div().text_size(11.5).font_medium().text_color(this.chatMode === "send" ? PAPER.accent : PAPER.stone).child(selCount > 0 ? `${s.modeSend} (${selCount})` : s.modeSend))
+                )
+                .child(
+                  h_flex()
+                    .id("bar-mode-ask")
+                    .h(24)
+                    .px(7)
+                    .gap(4)
+                    .rounded(5)
+                    .items_center()
+                    .cursor_pointer()
+                    .when(this.chatMode === "ask", (e) => e.bg(PAPER.accentTint))
+                    .hover((st) => st.bg(this.chatMode === "ask" ? PAPER.accentTint : PAPER.surface))
+                    .on_click((_ev, c2) => {
+                      this.chatMode = "ask";
+                      this.syncInputPlaceholder();
+                      c2.notify();
+                    })
+                    .child(ic("message-circle", 12, this.chatMode === "ask" ? PAPER.accent : PAPER.stone))
+                    .child(div().text_size(11.5).font_medium().text_color(this.chatMode === "ask" ? PAPER.accent : PAPER.stone).child(s.modeAsk))
+                )
+            )
             .when(this.chatMode === "ask", (e2) =>
               e2.child(
-                textAction(this.powerMode ? `☑ ${s.powerMode}` : `☐ ${s.powerMode}`, "bar-power-toggle", (_ev, c2) => {
+                textAction(this.powerMode ? s.powerMode : s.powerMode, "bar-power-toggle", (_ev, c2) => {
                   this.powerMode = !this.powerMode;
                   this.syncInputPlaceholder();
                   c2.notify();
-                }, { active: this.powerMode, tooltip: s.powerTip })
+                }, { active: this.powerMode, icon: "zap", iconSize: 11.5, tooltip: s.powerTip })
               )
             )
             .child(
               Input.new(this.inputState)
                 .flex_1()
-                .min_w(140)
+                .min_w(120)
                 .h(30)
                 .px(9)
-                .rounded(5)
+                .rounded(6)
                 .border_1()
                 .border_color(this.chatMode === "ask" && this.powerMode ? PAPER.accent : PAPER.ruleStrong)
                 .bg(PAPER.surfaceHigh)
@@ -1230,20 +1425,45 @@ export default class ArtifactPane extends View {
                 .text_color(PAPER.ink)
             )
             .when(this.chatMode === "send", (e2) =>
-              e2.child(textAction(s.copyBtn, "btn-copy-prompt", (_ev, c2) => {
-                const msg = composeSelectedActionsPrompt(this.artifact, this.selectedActions, this.inputState.value(), this.lang);
-                if (!msg.trim()) return;
-                c2.write_to_clipboard(msg);
-                notify({ title: s.copiedToast, body: msg.slice(0, 80), level: "success" });
-              }, { icon: "copy", iconSize: 12 }))
+              e2.child(
+                h_flex()
+                  .id("btn-copy-prompt")
+                  .size(28)
+                  .flex_none()
+                  .rounded(6)
+                  .items_center()
+                  .justify_center()
+                  .cursor_pointer()
+                  .tooltip("Talimatı panoya kopyala")
+                  .hover((st) => st.bg(PAPER.hover))
+                  .on_click((_ev, c2) => {
+                    const msg = composeSelectedActionsPrompt(this.artifact, this.selectedActions, this.inputState.value(), this.lang);
+                    if (!msg.trim()) return;
+                    c2.write_to_clipboard(msg);
+                    notify({ title: s.copiedToast, body: msg.slice(0, 80), level: "success" });
+                  })
+                  .child(ic("copy", 13.5, PAPER.stone))
+              )
             )
             .child(
-              textAction(
-                this.chatMode === "send" ? s.sendBtn : (this.chatBusy ? "…" : s.askBtn),
-                "btn-submit-bar",
-                (_ev, c2) => { c2.spawn(async (acx) => this.handlePrimarySubmit(acx)); },
-                { primary: true, icon: "send", iconSize: 12 }
-              )
+              h_flex()
+                .id("btn-submit-bar")
+                .flex_none()
+                .h(28)
+                .px(11)
+                .gap(5)
+                .rounded(6)
+                .items_center()
+                .cursor_pointer()
+                .bg(PAPER.ink)
+                .hover((st) => st.bg("#332E27"))
+                .on_click((_ev, c2) => { c2.spawn(async (acx) => this.handlePrimarySubmit(acx)); })
+                .child(
+                  this.chatBusy
+                    ? svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(PAPER.bg).spin(800)
+                    : ic("send", 12, PAPER.bg)
+                )
+                .child(div().text_size(12).font_medium().text_color(PAPER.bg).child(this.chatMode === "send" ? s.sendBtn : (this.chatBusy ? "Soruyor" : s.askBtn)))
             )
         )
       );

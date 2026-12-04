@@ -1107,19 +1107,41 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
     case "next_actions_picker": {
       const items = block.items || [];
       const selectedCount = items.filter((it) => view.selectedActions.has(it.id || it.title)).length;
+      const activeItem = items.find((it) => (it.id || it.title) === view.hoveredAction)
+        || items.find((it) => view.selectedActions.has(it.id || it.title))
+        || items.find((it) => it.recommended)
+        || items[0]
+        || null;
+      const activeIsChecked = activeItem ? view.selectedActions.has(activeItem.id || activeItem.title) : false;
+
       return v_flex()
         .w_full()
-        .gap(10)
+        .gap(12)
         .child(
           slideHeading(
             block.title || s.nextActionsTitle,
-            div().text_size(12).font_medium().text_color(selectedCount > 0 ? PAPER.accent : PAPER.stone).child(selectedCount > 0 ? s.selectedCount(selectedCount) : "Detay için üzerine gel")
+            div()
+              .px(8)
+              .py(2)
+              .rounded(10)
+              .when(selectedCount > 0, (e) => e.bg(PAPER.accentTint))
+              .when(selectedCount === 0, (e) => e.bg(PAPER.surface))
+              .text_size(11.5)
+              .font_semibold()
+              .text_color(selectedCount > 0 ? PAPER.accent : PAPER.stone)
+              .child(selectedCount > 0 ? s.selectedCount(selectedCount) : `${items.length} seçenek`),
+            "send"
           )
         )
-        .child(hairline())
+        // Stationary zero-jump action list card (rows NEVER shift vertically on hover!)
         .child(
           v_flex()
-            .gap(0)
+            .w_full()
+            .rounded(9)
+            .bg(PAPER.surfaceHigh)
+            .border_1()
+            .border_color(PAPER.rule)
+            .overflow_hidden()
             .children(
               items.map((it, idx) => {
                 const aid = it.id || it.title;
@@ -1131,9 +1153,6 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                   .cursor_pointer()
                   .when(checked, (e) => e.bg(PAPER.accentTint))
                   .when(!checked && hovered, (e) => e.bg(PAPER.surface))
-                  .px(8)
-                  .py(10)
-                  .gap(6)
                   .on_hover((isHov, c2) => {
                     if (isHov) { view.hoveredAction = aid; c2.notify(); }
                     else if (view.hoveredAction === aid) { view.hoveredAction = null; c2.notify(); }
@@ -1146,42 +1165,108 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                   .child(
                     h_flex()
                       .w_full()
-                      .gap(11)
+                      .pl(6)
+                      .pr(12)
+                      .py(10)
+                      .gap(10)
                       .items_center()
+                      // Smooth native GPU opacity accent rail (zero layout jump!)
+                      .child(
+                        div()
+                          .w(3)
+                          .h(18)
+                          .rounded(2)
+                          .flex_none()
+                          .bg(checked ? PAPER.ink : PAPER.accent)
+                          .opacity(checked || hovered ? 1.0 : 0.0)
+                          .transition("opacity", { duration: 150, easing: "ease-out" })
+                      )
                       .child(
                         h_flex()
-                          .size(16)
+                          .size(17)
                           .flex_none()
                           .items_center()
                           .justify_center()
-                          .rounded(3)
+                          .rounded(4)
                           .border_1()
-                          .border_color(checked ? PAPER.ink : PAPER.ruleStrong)
+                          .border_color(checked ? PAPER.ink : hovered ? PAPER.accent : PAPER.ruleStrong)
                           .bg(checked ? PAPER.ink : PAPER.mat)
-                          .text_size(11)
-                          .font_bold()
-                          .text_color(PAPER.bg)
-                          .child(checked ? "✓" : "")
+                          .when(checked, (e) => e.child(ic("check", 11, PAPER.bg)))
                       )
-                      .child(div().flex_1().min_w(0).text_size(14).font_medium().text_color(PAPER.ink).child(String(it.title || "")))
-                      .when(Boolean(it.recommended), (el) => el.child(div().text_size(11.5).font_semibold().text_color(PAPER.accent).child(s.recommended)))
+                      .child(
+                        div()
+                          .flex_1()
+                          .min_w(0)
+                          .text_size(13.5)
+                          .font_medium()
+                          .text_color(checked || hovered ? PAPER.ink : PAPER.inkSoft)
+                          .child(String(it.title || ""))
+                      )
+                      .when(Boolean(it.recommended), (el) =>
+                        el.child(
+                          div()
+                            .flex_none()
+                            .px(7)
+                            .py(1)
+                            .rounded(8)
+                            .bg(checked ? PAPER.surfaceHigh : PAPER.accentTint)
+                            .text_size(11)
+                            .font_semibold()
+                            .text_color(PAPER.accent)
+                            .child(s.recommended)
+                        )
+                      )
                   )
-                  .when((hovered || checked) && Boolean(it.detail), (el) =>
-                    el.child(
-                      div()
-                        .ml(27)
-                        .pl(10)
-                        .py(3)
-                        .border_l_2()
-                        .border_color(checked ? PAPER.accent : PAPER.ruleStrong)
-                        .text_size(12.5)
-                        .text_color(PAPER.inkSoft)
-                        .child(String(it.detail))
-                    )
-                  )
-                  .child(hairline());
+                  .when(idx < items.length - 1, (el) => el.child(hairline()));
               })
             )
+        )
+        // Dedicated fixed-position Editorial Detail Inspector (zero jumping, smooth fade!)
+        .when(Boolean(activeItem), (el) =>
+          el.child(
+            v_flex()
+              .w_full()
+              .min_h(76)
+              .px(14)
+              .py(12)
+              .rounded(8)
+              .bg(PAPER.surfaceHigh)
+              .border_1()
+              .border_color(activeIsChecked ? PAPER.accent : PAPER.ruleStrong)
+              .border_l_2()
+              .border_color(activeIsChecked ? PAPER.ink : PAPER.accent)
+              .gap(5)
+              .child(
+                h_flex()
+                  .w_full()
+                  .gap(7)
+                  .items_center()
+                  .justify_between()
+                  .child(
+                    h_flex()
+                      .flex_1()
+                      .min_w(0)
+                      .gap(6)
+                      .items_center()
+                      .child(ic(activeIsChecked ? "circle-check" : "sparkles", 13.5, activeIsChecked ? PAPER.ok : PAPER.accent))
+                      .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_semibold().text_color(PAPER.ink).child(String(activeItem.title || "")))
+                  )
+                  .child(
+                    div()
+                      .flex_none()
+                      .text_size(11)
+                      .text_color(activeIsChecked ? PAPER.ok : PAPER.faint)
+                      .child(activeIsChecked ? "Seçili · Gönder'e bas" : "Tıkla: seç")
+                  )
+              )
+              .child(
+                div()
+                  .pl(20)
+                  .text_size(12.5)
+                  .text_color(PAPER.inkSoft)
+                  .child(String(activeItem.detail || activeItem.prompt || "Seçip alttaki Gönder butonuyla doğrudan soldaki oturuma yollayabilirsin."))
+              )
+          )
         );
     }
 

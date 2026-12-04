@@ -752,17 +752,30 @@ function renderBlock(b, ctx, opts = {}) {
     case "live_links":
       return `<section class="block"><ui-toolbar class="git-line">${(b.links || []).map((l) => `<a class="link meta-chip" href="${esc(l.url)}" target="_blank" rel="noreferrer">${esc(l.label)} ${svgIcon("external-link", 12)}</a>`).join('<span class="sep">/</span>')}</ui-toolbar></section>`;
 
-    case "next_actions_picker":
-      return `<section class="block surface-card picker-block">
-        <div class="sec-head"><h2 class="serif-h2 with-ic">${svgIcon("send", 17, "accent")}${esc(b.title || "Buradan sonra ne yapalım?")}</h2><span class="stone small"><span class="pick-count">0</span> seçili</span></div>
-        <div class="hairline-list">${(b.items || []).map((it) => `
-          <label class="pick-row" data-prompt="${esc(it.prompt || it.title)}">
+    case "next_actions_picker": {
+      const items = b.items || [];
+      const def = items.find((x) => x.recommended) || items[0] || null;
+      return `<section class="block picker-block">
+        <div class="sec-head">
+          <h2 class="serif-h2 with-ic">${svgIcon("send", 17, "accent")}${esc(b.title || "Buradan sonra ne yapalım?")}</h2>
+          <span class="badge badge-accent"><span class="pick-count">0</span> seçili</span>
+        </div>
+        <div class="surface-card pick-card">
+          ${items.map((it, idx) => `
+          <label class="pick-row${idx === 0 ? " is-preview" : ""}" data-prompt="${esc(it.prompt || it.title)}" data-title="${esc(it.title || "")}" data-detail="${esc(it.detail || it.prompt || "")}" data-rec="${it.recommended ? "1" : "0"}">
+            <span class="pick-rail"></span>
             <input type="checkbox" class="pick-chk" />
-            <div class="grow">
-              <div class="pick-head"><span>${esc(it.title)}</span>${it.recommended ? `<span class="badge badge-accent">Önerilen</span>` : ""}</div>
-              ${it.detail ? `<div class="pick-detail">${esc(it.detail)}</div>` : ""}
-            </div>
-          </label>`).join("")}</div>
+            <span class="pick-title grow">${esc(it.title)}</span>
+            ${it.recommended ? `<span class="badge badge-accent">Önerilen</span>` : ""}
+          </label>`).join("")}
+        </div>
+        ${def ? `<div class="surface-card pick-inspector">
+          <div class="pick-insp-top">
+            <span class="with-ic strong small">${svgIcon("sparkles", 14, "accent")}<span class="insp-title">${esc(def.title || "")}</span></span>
+            <span class="small stone insp-hint">Tıkla: seç</span>
+          </div>
+          <div class="insp-detail">${esc(def.detail || def.prompt || "")}</div>
+        </div>` : ""}
         <div class="picker-out">
           <textarea class="picker-text" readonly placeholder="Yukarıdan seçenek işaretle; talimat burada birleşir…"></textarea>
           <div class="picker-btns">
@@ -771,6 +784,7 @@ function renderBlock(b, ctx, opts = {}) {
           </div>
         </div>
       </section>`;
+    }
 
     case "artifact_notes":
       return `<section class="block surface-card"><div class="sec-head"><h2 class="serif-h2">${esc(b.title || "Ek gözlemler")}</h2></div><ul class="dash-list">${(b.items || []).map((n) => `<li><span class="dash-ic">${svgIcon("arrow-right", 13)}</span><span>${esc(n)}</span></li>`).join("")}</ul></section>`;
@@ -1294,20 +1308,26 @@ export function renderArtifactHtml(artifact, opts = {}) {
     .dec-impact { margin: 6px 0; color: #3e3830; }
     .mini-list { margin: 4px 0 0; padding-left: 16px; font-size: 13px; }
 
+    .pick-card { padding: 0; overflow: hidden; }
     .pick-row {
-      display: flex; gap: 12px; align-items: flex-start; padding: 12px 10px;
-      border-bottom: 1px solid var(--ui-border); cursor: pointer; border-radius: 5px;
+      display: flex; gap: 11px; align-items: center; padding: 12px 14px 12px 8px;
+      border-bottom: 1px solid var(--ui-border); cursor: pointer;
+      transition: background .16s ease;
     }
+    .pick-row:last-child { border-bottom: 0; }
+    .pick-rail { width: 3px; height: 18px; border-radius: 2px; background: var(--accent); opacity: 0; transition: opacity .16s ease; flex: none; }
     .pick-row:hover { background: var(--ui-muted); }
+    .pick-row:hover .pick-rail, .pick-row.is-preview .pick-rail { opacity: 1; }
     .pick-row.checked { background: var(--accent-tint); }
-    .pick-chk { margin-top: 3px; width: 16px; height: 16px; accent-color: var(--ui-foreground); }
-    .pick-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-weight: 500; }
-    .pick-detail {
-      max-height: 0; overflow: hidden; opacity: 0; transition: max-height .16s ease, opacity .16s ease;
-      font-size: 12.5px; color: var(--ui-muted-foreground); padding-left: 10px; border-left: 2px solid var(--ui-input);
-    }
-    .pick-row:hover .pick-detail, .pick-row.checked .pick-detail { max-height: 140px; opacity: 1; margin-top: 6px; }
-    .picker-out { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+    .pick-row.checked .pick-rail { background: var(--ui-foreground); opacity: 1; }
+    .pick-chk { width: 16px; height: 16px; accent-color: var(--ui-foreground); flex: none; cursor: pointer; }
+    .pick-title { font-weight: 500; font-size: 14px; }
+    .pick-inspector { border-left: 3px solid var(--accent); min-height: 78px; display: flex; flex-direction: column; gap: 5px; }
+    .pick-insp-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .insp-detail { font-size: 13px; color: #3e3830; padding-left: 20px; transition: opacity .16s ease; }
+    .insp-detail.swap { animation: inspFade .18s cubic-bezier(.22,1,.36,1); }
+    @keyframes inspFade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+    .picker-out { margin-top: 6px; display: flex; flex-direction: column; gap: 8px; }
     .picker-text {
       width: 100%; min-height: 76px; padding: 10px 12px; font: inherit; font-size: 13px; border-radius: 6px;
       background: var(--ui-background); color: var(--ui-foreground); border: 1px solid var(--ui-input);
@@ -1355,11 +1375,14 @@ export function renderArtifactHtml(artifact, opts = {}) {
       ${cards.map((c, i) => `<div class="prog-seg${i === 0 ? " active" : ""}" data-jump="${i}" title="${esc(c.label)}"></div>`).join("")}
     </div>
     <div class="top-line">
-      <span class="${st.cls} strong with-ic">${svgIcon(st.icon, 14)}${esc(st.label)}</span>
+      <span class="${st.cls} with-ic" title="${esc(st.label)}">${svgIcon(st.icon, 15)}</span>
       <span class="stone with-ic">${svgIcon("clock", 13)}${esc(relativeTimeTr(artifact.created_at))}</span>
       <span class="slide-pill" id="slide-pill"><strong id="slide-num">1</strong> / ${cards.length} · <span id="slide-lbl">${esc(cards[0]?.label || "Özet")}</span></span>
       <span class="grow"></span>
-      <button type="button" class="text-btn with-ic" id="mode-btn">${svgIcon("layers", 14)}<span id="mode-txt">Tümü</span></button>
+      ${cards.length > 1 ? `<div class="seg-row" role="tablist">
+        <button type="button" class="seg-btn active" id="mode-cards-btn" title="Kart görünümü (V)">${svgIcon("columns", 13)}Kartlar</button>
+        <button type="button" class="seg-btn" id="mode-full-btn" title="Tam sayfa görünümü (V)">${svgIcon("layers", 13)}Tam sayfa</button>
+      </div>` : ""}
     </div>
   </div>
 
@@ -1449,12 +1472,15 @@ export function renderArtifactHtml(artifact, opts = {}) {
     if (sidePrev) sidePrev.addEventListener("click", () => showCard(curCard - 1));
     if (sideNext) sideNext.addEventListener("click", () => showCard(curCard + 1));
 
-    const modeBtn = document.getElementById("mode-btn");
-    const modeTxt = document.getElementById("mode-txt");
-    modeBtn.addEventListener("click", () => {
-      const all = document.body.classList.toggle("all-mode");
-      if (modeTxt) modeTxt.textContent = all ? "Kartlar" : "Tümü";
-    });
+    const modeCardsBtn = document.getElementById("mode-cards-btn");
+    const modeFullBtn = document.getElementById("mode-full-btn");
+    function setAllMode(all) {
+      document.body.classList.toggle("all-mode", all);
+      if (modeCardsBtn) modeCardsBtn.classList.toggle("active", !all);
+      if (modeFullBtn) modeFullBtn.classList.toggle("active", all);
+    }
+    if (modeCardsBtn) modeCardsBtn.addEventListener("click", () => setAllMode(false));
+    if (modeFullBtn) modeFullBtn.addEventListener("click", () => setAllMode(true));
 
     // Touch swipe for mobile / narrow screens
     let touchX = null, touchY = null;
@@ -1577,11 +1603,24 @@ export function renderArtifactHtml(artifact, opts = {}) {
     document.getElementById("lb-close").addEventListener("click", closeLb);
     lb.addEventListener("click", (e) => { if (e.target === lb) closeLb(); });
 
-    // Next Actions Picker
+    // Next Actions Picker (zero layout shift + smooth Inspector preview card!)
     document.querySelectorAll(".picker-block").forEach((box) => {
       const rows = [...box.querySelectorAll(".pick-row")];
       const out = box.querySelector(".picker-text");
       const cnt = box.querySelector(".pick-count");
+      const inspTitle = box.querySelector(".insp-title");
+      const inspDetail = box.querySelector(".insp-detail");
+      const inspHint = box.querySelector(".insp-hint");
+      function previewRow(r) {
+        if (!r || !inspTitle || !inspDetail) return;
+        rows.forEach((x) => x.classList.toggle("is-preview", x === r));
+        inspTitle.textContent = r.dataset.title || "";
+        inspDetail.textContent = r.dataset.detail || "";
+        inspDetail.classList.remove("swap");
+        void inspDetail.offsetWidth;
+        inspDetail.classList.add("swap");
+        if (inspHint) inspHint.textContent = r.querySelector(".pick-chk")?.checked ? "Seçili · Kopyalamaya hazır" : "Tıkla: seç";
+      }
       function rebuild() {
         const picked = [];
         rows.forEach((r) => {
@@ -1592,7 +1631,10 @@ export function renderArtifactHtml(artifact, opts = {}) {
         cnt.textContent = String(picked.length);
         out.value = picked.length ? picked.map((p, i) => (i + 1) + ". " + p).join("\\n") : "";
       }
-      rows.forEach((r) => r.querySelector(".pick-chk").addEventListener("change", rebuild));
+      rows.forEach((r) => {
+        r.addEventListener("mouseenter", () => previewRow(r));
+        r.querySelector(".pick-chk").addEventListener("change", () => { rebuild(); previewRow(r); });
+      });
       box.querySelector(".picker-copy").addEventListener("click", () => {
         if (!out.value) return;
         navigator.clipboard?.writeText(out.value);
@@ -1616,7 +1658,7 @@ export function renderArtifactHtml(artifact, opts = {}) {
       if (e.key === "ArrowRight") showCard(curCard + 1);
       else if (e.key === "ArrowLeft") showCard(curCard - 1);
       else if (e.key >= "1" && e.key <= "9" && Number(e.key) <= cards.length) showCard(Number(e.key) - 1);
-      else if (e.key === "v" || e.key === "V") modeBtn.click();
+      else if (e.key === "v" || e.key === "V") setAllMode(!document.body.classList.contains("all-mode"));
     });
   </script>
 </body>
