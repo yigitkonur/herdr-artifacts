@@ -54,9 +54,9 @@ function normalizeParsedArtifact(parsed) {
       if (!item || typeof item !== "object") continue;
       if (Array.isArray(item.blocks)) proper.push(item);
       else if (typeof item.type === "string") {
-        if (item.type === "git_delivery" && !parsed.git) {
+        if (item.type === "git_delivery") {
           const { type: _t, ...g } = item;
-          parsed.git = g;
+          parsed.git = parsed.git ? { ...g, ...parsed.git, pr_url: parsed.git.pr_url || g.pr_url || null, deploy_url: parsed.git.deploy_url || g.deploy_url || null } : g;
           continue;
         }
         flat.push(item);

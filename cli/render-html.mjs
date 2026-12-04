@@ -741,7 +741,7 @@ function renderBlock(b, ctx, opts = {}) {
       return `<section class="block callout ${b.level === "YÜKSEK" ? "callout-danger" : "callout-warn"}"><div class="with-ic strong">${svgIcon("alert-triangle", 16)}${esc(b.title)}</div><p>${esc(b.body)}</p></section>`;
 
     case "deploy_status":
-      return `<section class="block small"><span class="with-ic ${b.healthy !== false ? "tone-ok" : "tone-danger"} strong">${svgIcon(b.healthy !== false ? "circle-check" : "x-circle", 14)}${esc(b.env || "Canlı")}: ${b.healthy !== false ? "sağlıklı" : "sorunlu"}</span>${b.url ? ` · <a class="link" href="${esc(b.url)}" target="_blank" rel="noreferrer">${esc(b.url.replace(/^https?:\/\//, ""))}</a>` : ""}</section>`;
+      return `<section class="block" style="flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px;font-size:12.5px"><span class="with-ic ${b.healthy !== false ? "tone-ok" : "tone-danger"} strong">${svgIcon(b.healthy !== false ? "circle-check" : "x-circle", 14)}${esc(b.env || "Canlı")}: ${b.healthy !== false ? "sağlıklı" : "sorunlu"}</span>${b.url ? `<span class="sep">·</span><a class="link meta-chip" href="${esc(b.url)}" target="_blank" rel="noreferrer">${esc(b.url.replace(/^https?:\/\//, ""))} ${svgIcon("external-link", 11)}</a>` : ""}</section>`;
 
     case "timeline":
       return `<section class="block surface-card">
@@ -820,9 +820,9 @@ function normalizeCardsForRender(artifact) {
     if (!item || typeof item !== "object") continue;
     if (Array.isArray(item.blocks)) proper.push(item);
     else if (typeof item.type === "string") {
-      if (item.type === "git_delivery" && !artifact.git) {
+      if (item.type === "git_delivery") {
         const { type: _t, ...g } = item;
-        artifact.git = g;
+        artifact.git = artifact.git ? { ...g, ...artifact.git, pr_url: artifact.git.pr_url || g.pr_url || null, deploy_url: artifact.git.deploy_url || g.deploy_url || null } : g;
         continue;
       }
       flat.push(item);
