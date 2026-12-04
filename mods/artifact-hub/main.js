@@ -8,7 +8,7 @@ import { View, div } from "gpui-kit";
 import {
   agents, appHome, checking, closeOverlay, exec, home, nextCommand,
   notify, openOverlay, panes, readTextFile, run, setShared, shared,
-  terminals, writeTextFile
+  terminals, window, writeTextFile
 } from "herdr";
 
 const INDEX_FILE = () => `${appHome()}/data/artifact-index.json`;
@@ -23,6 +23,7 @@ export default class ArtifactHub extends View {
     this.ready = false;
     this.byId = {};
     this.order = [];
+    this.ackedTerminals = {};
     this.seenLabel = new Map();
     this.inFlight = new Set();
     this.lastActionSeq = 0;
@@ -35,7 +36,7 @@ export default class ArtifactHub extends View {
     cx.spawn(async (acx) => {
       await this.listenCommands(acx);
     });
-    cx.timer.every(350, (acx) => {
+    cx.timer.every(150, (acx) => {
       if (this.ready) this.tick(acx);
     });
   }
@@ -48,6 +49,9 @@ export default class ArtifactHub extends View {
         if (parsed && typeof parsed.byId === "object") {
           this.byId = parsed.byId;
           this.order = Array.isArray(parsed.order) ? parsed.order : Object.keys(this.byId);
+          if (parsed.ackedTerminals && typeof parsed.ackedTerminals === "object") {
+            this.ackedTerminals = parsed.ackedTerminals;
+          }
         }
       }
     } catch {}
@@ -114,7 +118,7 @@ export default class ArtifactHub extends View {
     this.persistQueue = this.persistQueue.then(async () => {
       try {
         await exec("mkdir", ["-p", `${appHome()}/data`]);
-        const nextText = JSON.stringify({ byId: this.byId, order: this.order }, null, 2);
+        const nextText = JSON.stringify({ byId: this.byId, order: this.order, ackedTerminals: this.ackedTerminals }, null, 2);
         const cur = await readTextFile(INDEX_FILE()).catch(() => null);
         if (cur !== nextText) {
           await writeTextFile(INDEX_FILE(), nextText, cur);
@@ -124,15 +128,25 @@ export default class ArtifactHub extends View {
     return this.persistQueue;
   }
 
-  publishShared() {
+  publishShared(cx = null) {
+    let mergedDirty = false;
     const curShared = shared("artifacts");
     if (curShared?.byId) {
       for (const [id, remote] of Object.entries(curShared.byId)) {
         if (!this.byId[id]) continue;
-        if (remote.read_at && !this.byId[id].read_at) this.byId[id].read_at = remote.read_at;
-        if (remote.acked_at && !this.byId[id].acked_at) this.byId[id].acked_at = remote.acked_at;
-        if (remote.archived) this.byId[id].archived = true;
-        if (remote.share_url && !this.byId[id].share_url) this.byId[id].share_url = remote.share_url;
+        if (remote.read_at && !this.byId[id].read_at) { this.byId[id].read_at = remote.read_at; mergedDirty = true; }
+        if (remote.acked_at && !this.byId[id].acked_at) { this.byId[id].acked_at = remote.acked_at; mergedDirty = true; }
+        if (remote.archived && !this.byId[id].archived) { this.byId[id].archived = true; mergedDirty = true; }
+        if (remote.share_url && !this.byId[id].share_url) { this.byId[id].share_url = remote.share_url; mergedDirty = true; }
+      }
+    }
+    const curAcked = shared("artifacts.ackedTerminals");
+    if (curAcked && typeof curAcked === "object") {
+      for (const [addr, ts] of Object.entries(curAcked)) {
+        if (typeof ts === "number" && ts > (this.ackedTerminals[addr] || 0)) {
+          this.ackedTerminals[addr] = ts;
+          mergedDirty = true;
+        }
       }
     }
 
@@ -147,6 +161,10 @@ export default class ArtifactHub extends View {
       unreadCount: unread.length,
       updatedAt: Date.now()
     });
+    setShared("artifacts.ackedTerminals", { ...this.ackedTerminals });
+    if (mergedDirty && cx) {
+      cx.spawn(async () => { await this.persist(); });
+    }
   }
 
   async listenCommands(cx) {
@@ -210,6 +228,7 @@ export default class ArtifactHub extends View {
           mod: "artifact-pane",
           props: {
             terminal: entry.terminal || origTermPane.terminal || null,
+            tab: origTermPane.tab || null,
             manifest: entry.manifest,
             on: entry.machine || null
           }
@@ -292,6 +311,11 @@ export default class ArtifactHub extends View {
         stale: false,
         share_url: prev?.share_url || null
       };
+      // Clear any previous Done dismiss for this terminal when a brand-new artifact arrives
+      if (!prev && this.ackedTerminals[addr]) {
+        delete this.ackedTerminals[addr];
+      }
+
       this.sortOrder();
       await this.persist();
       this.publishShared();
@@ -312,7 +336,7 @@ export default class ArtifactHub extends View {
             direction: "right",
             pane: pInfo.pane,
             mod: "artifact-pane",
-            props: { terminal: addr, manifest: manifestPath, on }
+            props: { terminal: addr, tab: tabId, manifest: manifestPath, on }
           });
         }
       }
@@ -332,34 +356,112 @@ export default class ArtifactHub extends View {
     }
   }
 
-  handleActionIntents(cx) {
-    const intent = shared("artifacts.action");
-    if (!intent || !intent.seq || intent.seq <= this.lastActionSeq) return;
-    this.lastActionSeq = intent.seq;
-
+  applySingleIntent(intent, cx) {
+    if (!intent || !intent.type) return false;
     if (intent.type === "open" && intent.id) {
       this.openArtifactById(intent.id);
-    } else if ((intent.type === "mark-read" || intent.type === "ack-finish") && intent.id) {
+      return false;
+    }
+    if (intent.type === "set-share-url" && intent.id && intent.url) {
       const entry = this.byId[intent.id];
       if (entry) {
-        entry.read_at = entry.read_at || Date.now();
-        if (intent.type === "ack-finish") {
-          entry.acked_at = Date.now();
-          entry.archived = true;
-          if (entry.tab) run("tab.settle", { tab: entry.tab });
-        }
-        if (entry.tab) {
-          const ap = panes().find((p) => p.tab === entry.tab && p.mod === "artifact-pane");
-          if (ap) run("pane.close", { pane: ap.pane });
-        }
-        cx.spawn(async () => { await this.persist(); });
-        this.publishShared();
+        entry.share_url = intent.url;
+        return true;
       }
+      return false;
+    }
+    if (intent.type === "mark-read" || intent.type === "ack-finish") {
+      const isFinish = intent.type === "ack-finish";
+      const now = Date.now();
+      const matched = [];
+      const seenIds = new Set();
+      const addMatch = (entry) => {
+        if (!entry || seenIds.has(entry.id)) return;
+        seenIds.add(entry.id);
+        matched.push(entry);
+      };
+
+      if (intent.id && this.byId[intent.id]) addMatch(this.byId[intent.id]);
+      if (Array.isArray(intent.ids)) {
+        for (const id of intent.ids) if (id && this.byId[id]) addMatch(this.byId[id]);
+      }
+      if (intent.manifest) {
+        for (const e of Object.values(this.byId)) {
+          if (e.manifest === intent.manifest) addMatch(e);
+        }
+      }
+      const primaryTerm = intent.terminal || matched[0]?.terminal || null;
+      if (isFinish && primaryTerm) {
+        // Also clear any older unread artifacts on the same terminal so nothing ghosts back into sidebar
+        for (const e of Object.values(this.byId)) {
+          if (e.terminal === primaryTerm && !e.read_at && !e.archived) addMatch(e);
+        }
+      }
+
+      for (const entry of matched) {
+        entry.read_at = entry.read_at || now;
+        if (isFinish) {
+          entry.acked_at = now;
+          entry.archived = true;
+        }
+      }
+
+      if (isFinish && primaryTerm) {
+        this.ackedTerminals[primaryTerm] = now;
+      }
+
+      // Close matching artifact-pane reliably (live terminal tab -> explicit pane -> stored tab)
+      const allPanes = panes();
+      let paneToClose = intent.pane ? allPanes.find((p) => p.pane === intent.pane && p.mod === "artifact-pane") : null;
+      if (!paneToClose && primaryTerm) {
+        const liveTermPane = allPanes.find((p) => p.terminal === primaryTerm);
+        if (liveTermPane?.tab) {
+          paneToClose = allPanes.find((p) => p.tab === liveTermPane.tab && p.mod === "artifact-pane") || null;
+        }
+      }
+      const fallbackTab = intent.tab || matched[0]?.tab || null;
+      if (!paneToClose && fallbackTab) {
+        paneToClose = allPanes.find((p) => p.tab === fallbackTab && p.mod === "artifact-pane") || null;
+      }
+      if (paneToClose?.pane) {
+        run("pane.close", { pane: paneToClose.pane });
+      }
+      return matched.length > 0 || (isFinish && Boolean(primaryTerm));
+    }
+    return false;
+  }
+
+  handleActionIntents(cx) {
+    const pending = [];
+    const queue = shared("artifacts.actionQueue");
+    if (Array.isArray(queue)) {
+      for (const item of queue) {
+        if (item?.seq && item.seq > this.lastActionSeq) pending.push(item);
+      }
+    }
+    // Backwards-compatible fallback for single-slot artifacts.action
+    const legacy = shared("artifacts.action");
+    if (legacy?.seq && legacy.seq > this.lastActionSeq && !pending.some((p) => p.seq === legacy.seq)) {
+      pending.push(legacy);
+    }
+    if (pending.length === 0) return;
+
+    pending.sort((a, b) => a.seq - b.seq);
+    let dirty = false;
+    for (const item of pending) {
+      if (item.seq <= this.lastActionSeq) continue;
+      this.lastActionSeq = item.seq;
+      if (this.applySingleIntent(item, cx)) dirty = true;
+    }
+    if (dirty) {
+      this.publishShared();
+      cx.spawn(async () => { await this.persist(); });
     }
   }
 
   tick(cx) {
     this.handleActionIntents(cx);
+    if (window()?.visible === false) return;
 
     let staleChanged = false;
     const terms = terminals();
@@ -382,7 +484,7 @@ export default class ArtifactHub extends View {
         }
       }
     }
-    if (staleChanged) this.publishShared();
+    if (staleChanged) this.publishShared(cx);
   }
 
   render() {

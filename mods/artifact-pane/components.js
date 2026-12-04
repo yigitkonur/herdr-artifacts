@@ -90,6 +90,7 @@ export function textAction(label, id, onClick, opts = {}) {
     .when(primary, (e) => e.bg(PAPER.ink).hover((s) => s.bg("#332E27")))
     .when(!primary && active, (e) => e.bg(PAPER.accentTint))
     .when(!primary && !active, (e) => e.hover((s) => s.bg(PAPER.surface).text_color(PAPER.ink)))
+    .on_mouse_down("left", (_e, c2) => c2.stop_propagation())
     .on_click(onClick)
     .when(Boolean(opts.icon), (e) => e.child(ic(opts.icon, opts.iconSize || 13, color)))
     .when(Boolean(label), (e) => e.child(String(label)))
@@ -172,11 +173,11 @@ export function renderQuietGitLine(git, lang = "tr") {
   });
   if (git.pr_url) {
     children.push(div().text_size(11).text_color(PAPER.ruleStrong).child("/"));
-    children.push(textAction("PR'ı aç", "git-pr-open", () => exec("open", [git.pr_url]), { color: PAPER.accent, iconRight: "external-link", iconSize: 11 }));
+    children.push(textAction("PR'ı aç", "git-pr-open", () => { exec("open", [git.pr_url]).catch(() => {}); }, { color: PAPER.accent, iconRight: "external-link", iconSize: 11 }));
   }
   if (git.deploy_url) {
     children.push(div().text_size(11).text_color(PAPER.ruleStrong).child("/"));
-    children.push(textAction(git.deploy_url.replace(/^https?:\/\//, ""), "git-dep-open", () => exec("open", [git.deploy_url]), { color: PAPER.accent, iconRight: "external-link", iconSize: 11 }));
+    children.push(textAction(git.deploy_url.replace(/^https?:\/\//, ""), "git-dep-open", () => { exec("open", [git.deploy_url]).catch(() => {}); }, { color: PAPER.accent, iconRight: "external-link", iconSize: 11 }));
   }
 
   return v_flex()
@@ -842,7 +843,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
         .gap(10)
         .child(slideHeading(block.title || "Video kaydı", block.duration ? div().text_size(12).text_color(PAPER.stone).child(block.duration) : null))
         .when(Boolean(posterRel), (el) => el.child(div().p(6).rounded(5).bg(PAPER.mat).border_1().border_color(PAPER.rule).overflow_hidden().child(image(posterRel).w_full().h(220))))
-        .child(h_flex().child(textAction("Kaydı oynat", `${keyPrefix}-play`, () => { if (absClip) exec("open", [absClip]); }, { primary: true })));
+        .child(h_flex().child(textAction("Kaydı oynat", `${keyPrefix}-play`, () => { if (absClip) exec("open", [absClip]).catch(() => {}); }, { primary: true })));
     }
 
     case "file_changes": {
@@ -1069,7 +1070,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
             .items_baseline()
             .child(div().text_size(12.5).font_semibold().text_color(block.healthy !== false ? PAPER.ok : PAPER.danger).child(`${block.env || "Canlı"}: ${block.healthy !== false ? "sağlıklı" : "sorunlu"}`))
             .when(Boolean(block.version), (el) => el.child(div().font_family(MONO).text_size(11.5).text_color(PAPER.stone).child(String(block.version))))
-            .when(Boolean(block.url), (el) => el.child(textAction(String(block.url).replace(/^https?:\/\//, ""), `${keyPrefix}-dep`, () => exec("open", [block.url]), { color: PAPER.accent })))
+            .when(Boolean(block.url), (el) => el.child(textAction(String(block.url).replace(/^https?:\/\//, ""), `${keyPrefix}-dep`, () => { exec("open", [block.url]).catch(() => {}); }, { color: PAPER.accent })))
         )
         .when(Boolean(block.rollback), (el) => el.child(div().font_family(MONO).text_size(11).text_color(PAPER.faint).child(`Geri alma: ${block.rollback}`)));
 
@@ -1102,7 +1103,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
         .w_full()
         .flex_wrap()
         .gap(12)
-        .children((block.links || []).map((l, idx) => textAction(l.label || l.url, `${keyPrefix}-lnk-${idx}`, () => exec("open", [l.url]), { color: PAPER.accent })));
+        .children((block.links || []).map((l, idx) => textAction(l.label || l.url, `${keyPrefix}-lnk-${idx}`, () => { exec("open", [l.url]).catch(() => {}); }, { color: PAPER.accent })));
 
     case "next_actions_picker": {
       const items = block.items || [];
@@ -1563,7 +1564,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                 .items_center()
                 .cursor_pointer()
                 .hover((st) => st.border_color(PAPER.accent).bg(PAPER.mat))
-                .on_click(() => { if (l.url) exec("open", [l.url]); })
+                .on_click(() => { if (l.url) exec("open", [l.url]).catch(() => {}); })
                 .child(h_flex().size(30).rounded(6).flex_none().items_center().justify_center().bg(PAPER.accentTint).child(ic(l.icon || "globe", 15, PAPER.accent)))
                 .child(
                   v_flex()

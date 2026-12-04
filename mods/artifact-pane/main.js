@@ -6,9 +6,17 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, TextView } from "gpui-base";
 import {
-  appHome, checking, closeOverlay, exec, home, notify, openOverlay,
-  panes, props, readTextFile, run, setShared, shared, terminals, writeTextFile
+  appHome, checking, closeOverlay, exec, focused, home, notify, openOverlay,
+  panes, props, readTextFile, run, setShared, shared, spaces, terminals, window, writeTextFile
 } from "herdr";
+
+function enqueueArtifactAction(action) {
+  const prev = shared("artifacts.actionQueue");
+  const list = Array.isArray(prev) ? prev.slice(-31) : [];
+  const lastSeq = list.length ? (list[list.length - 1]?.seq || 0) : 0;
+  const seq = Math.max(Date.now(), lastSeq + 1);
+  setShared("artifacts.actionQueue", [...list, { ...action, seq }]);
+}
 import { hairline, ic, PAPER, renderBlock, renderQuietGitLine, SANS, semanticInk, SERIF, textAction } from "./components.js";
 import { askArtifactNative, composeSelectedActionsPrompt, sendToTerminal } from "./chat.js";
 import { formatAge, tr } from "./i18n.js";
@@ -152,9 +160,11 @@ export default class ArtifactPane extends View {
     this.manifestPath = p.manifest || p.file || null;
     this.on = p.on || null;
     this.terminalAddr = p.terminal || null;
+    this.tabProp = p.tab || null;
     this.paneHeight = 760;
     this.paneWidth = 640;
     this._loadSeq = 0;
+    this._chatSeq = 0;
 
     this.loading = true;
     this.error = null;
@@ -200,8 +210,8 @@ export default class ArtifactPane extends View {
       cx.spawn(async (acx) => {
         await this.loadManifest(this.manifestPath, acx);
       });
-      cx.timer.every(300, (acx) => {
-        this.checkReload(acx);
+      cx.timer.every(250, (acx) => {
+        if (window()?.visible !== false) this.checkReload(acx);
       });
     }
   }
@@ -320,18 +330,23 @@ export default class ArtifactPane extends View {
         for pair in "$@"; do
           src="\${pair%%|*}"
           name="\${pair#*|}"
-          [ -f "$src" ] && [ ! -f "$dst/$name" ] && cp "$src" "$dst/$name"
+          if [ -f "$src" ]; then
+            [ ! -f "$dst/$name" ] && cp "$src" "$dst/$name"
+            printf '%s\n' "$name"
+          fi
         done
-        true
       `;
       const pairs = refs.map((r, i) => ({
         r,
         src: this.resolveAssetPath(r),
         name: `${String(i + 1).padStart(3, "0")}-${SAFE_KEY(r.split("/").pop())}`
       }));
-      await exec("sh", ["-c", script, "art-cp", absDir, ...pairs.map((p) => `${p.src}|${p.name}`)]);
+      const cpRes = await exec("sh", ["-c", script, "art-cp", absDir, ...pairs.map((p) => `${p.src}|${p.name}`)]);
       if (seq !== this._loadSeq) return;
-      for (const p of pairs) this.mediaMap.set(p.r, `${relDir}/${p.name}`);
+      const present = new Set(String(cpRes.stdout || "").split("\n").map((s) => s.trim()).filter(Boolean));
+      for (const p of pairs) {
+        if (present.has(p.name)) this.mediaMap.set(p.r, `${relDir}/${p.name}`);
+      }
       cx.notify();
       return;
     }
@@ -378,9 +393,24 @@ export default class ArtifactPane extends View {
   }
 
   findOwnTabAndPane() {
-    const myPaneId = props()?.pane || null;
+    const p = props() ?? {};
+    const myPaneId = p.pane || null;
     const all = panes();
-    const me = myPaneId ? all.find((x) => x.pane === myPaneId) : all.find((x) => x.mod === "artifact-pane");
+    let me = myPaneId ? all.find((x) => x.pane === myPaneId) : null;
+    if (!me && this.tabProp) {
+      me = all.find((x) => x.tab === this.tabProp && x.mod === "artifact-pane") || null;
+    }
+    if (!me && this.terminalAddr) {
+      const tp = all.find((x) => x.terminal === this.terminalAddr);
+      if (tp?.tab) me = all.find((x) => x.tab === tp.tab && x.mod === "artifact-pane") || null;
+    }
+    if (!me) {
+      const activeSpace = spaces().find((sp) => sp.active);
+      const activeTab = activeSpace?.tabs?.find((tb) => tb.active)?.id ?? focused()?.tab ?? null;
+      if (activeTab) me = all.find((x) => x.tab === activeTab && x.mod === "artifact-pane") || null;
+    }
+    if (!me) me = all.find((x) => x.mod === "artifact-pane" && x.focused) || null;
+    if (!me) me = all.find((x) => x.mod === "artifact-pane") || null;
     const termPane = me ? all.find((x) => x.tab === me.tab && x.terminal) : null;
     return { myPane: me, termPane };
   }
@@ -421,6 +451,7 @@ export default class ArtifactPane extends View {
   }
 
   async runAskTurn(question, cx) {
+    const seq = ++this._chatSeq;
     this.chatOpen = true;
     this.chatBusy = true;
     const historySnapshot = [...this.chatMessages];
@@ -440,6 +471,7 @@ export default class ArtifactPane extends View {
       lang: this.lang
     });
 
+    if (seq !== this._chatSeq) return;
     this.chatBusy = false;
     if (res.ok) {
       this.chatMessages.push({
@@ -524,11 +556,14 @@ export default class ArtifactPane extends View {
         if (parsed.url) {
           this.shareUrl = parsed.url;
           cx.write_to_clipboard(parsed.url);
-          // Persist share_url into shared("artifacts") so history drawer can copy it too
+          // Persist share_url optimistically into shared("artifacts") and durably via artifact-hub
           const hub = shared("artifacts") ?? {};
           if (this.artifact?.id && hub.byId?.[this.artifact.id]) {
             const byId = { ...hub.byId, [this.artifact.id]: { ...hub.byId[this.artifact.id], share_url: parsed.url } };
             setShared("artifacts", { ...hub, byId, updatedAt: Date.now() });
+          }
+          if (this.artifact?.id) {
+            enqueueArtifactAction({ type: "set-share-url", id: this.artifact.id, url: parsed.url });
           }
           notify({ title: ttl === "permanent" ? "Kalıcı paylaşım bağlantısı kopyalandı" : "30 günlük bağlantı kopyalandı", body: parsed.url, level: "success" });
         }
@@ -540,20 +575,71 @@ export default class ArtifactPane extends View {
   }
 
   markReadAndClose(andSettle) {
-    const { myPane } = this.findOwnTabAndPane();
+    const { myPane, termPane } = this.findOwnTabAndPane();
     const hub = shared("artifacts") ?? {};
-    if (this.artifact?.id) {
-      const byId = { ...(hub.byId || {}) };
-      const cur = byId[this.artifact.id] || { id: this.artifact.id };
-      byId[this.artifact.id] = {
+    const order = Array.isArray(hub.order) ? hub.order : Object.keys(hub.byId || {});
+    const byId = { ...(hub.byId || {}) };
+    const now = Date.now();
+    const termAddr = this.terminalAddr || termPane?.terminal || null;
+
+    // Match by artifact.id, manifestPath, and (when finishing) any unread entries on the same terminal
+    const matchedIds = [];
+    const addId = (id) => {
+      if (id && !matchedIds.includes(id)) matchedIds.push(id);
+    };
+    if (this.artifact?.id && byId[this.artifact.id]) addId(this.artifact.id);
+    if (this.manifestPath) {
+      for (const [id, e] of Object.entries(byId)) {
+        if (e?.manifest === this.manifestPath) addId(id);
+      }
+    }
+    if (andSettle && termAddr) {
+      for (const [id, e] of Object.entries(byId)) {
+        if (e?.terminal === termAddr && !e.read_at && !e.archived) addId(id);
+      }
+    }
+    if (matchedIds.length === 0 && this.artifact?.id) addId(this.artifact.id);
+
+    for (const id of matchedIds) {
+      const cur = byId[id] || { id };
+      byId[id] = {
         ...cur,
-        read_at: Date.now(),
-        acked_at: andSettle ? Date.now() : cur.acked_at || null,
+        read_at: cur.read_at || now,
+        acked_at: andSettle ? now : (cur.acked_at || null),
         archived: andSettle ? true : Boolean(cur.archived)
       };
-      setShared("artifacts", { ...hub, byId, updatedAt: Date.now() });
     }
-    if (andSettle && myPane?.tab) run("tab.settle", { tab: myPane.tab });
+
+    // Recompute unreadIds + unreadCount optimistically so Sidebar & Top Badge clear in 0ms!
+    const unreadIds = order.filter((id) => {
+      const e = byId[id];
+      return Boolean(e && !e.read_at && !e.archived);
+    });
+    setShared("artifacts", {
+      ...hub,
+      byId,
+      order,
+      unreadIds,
+      unreadCount: unreadIds.length,
+      updatedAt: now
+    });
+
+    if (andSettle && termAddr) {
+      const prevAcked = shared("artifacts.ackedTerminals") ?? {};
+      setShared("artifacts.ackedTerminals", { ...prevAcked, [termAddr]: now });
+    }
+
+    // Enqueue durable action so artifact-hub persists to data/artifact-index.json
+    enqueueArtifactAction({
+      type: andSettle ? "ack-finish" : "mark-read",
+      id: matchedIds[0] || this.artifact?.id || null,
+      ids: matchedIds,
+      manifest: this.manifestPath || null,
+      terminal: termAddr,
+      tab: myPane?.tab || this.tabProp || null,
+      pane: myPane?.pane || null
+    });
+
     if (myPane?.pane) run("pane.close", { pane: myPane.pane });
   }
 
@@ -670,14 +756,14 @@ export default class ArtifactPane extends View {
             h_flex()
               .gap(7)
               .items_center()
-              .when(this.chatBusy, (e) => e.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(PAPER.accent).spin(850)))
+              .when(this.chatBusy, (e) => e.child(svg("mods/workspace-chrome/spinner.svg").id("chat-hdr-spin").size(12).flex_none().text_color(PAPER.accent).spin(850)))
               .when(!this.chatBusy, (e) => e.child(ic("message-circle", 13, PAPER.accent)))
               .child(div().text_size(12).font_semibold().text_color(PAPER.ink).child("Artifact sohbeti"))
           )
           .child(
             h_flex()
               .gap(6)
-              .child(textAction(s.clearChat, "chat-clear", (_e, c2) => { this.chatMessages = []; this.chatOpen = false; c2.notify(); }))
+              .child(textAction(s.clearChat, "chat-clear", (_e, c2) => { this._chatSeq++; this.chatBusy = false; this.chatMessages = []; this.chatOpen = false; c2.notify(); }))
               .child(textAction(this.chatOpen ? "Gizle" : "Göster", "chat-fold", (_e, c2) => { this.chatOpen = !this.chatOpen; c2.notify(); }))
           )
       )
@@ -719,7 +805,7 @@ export default class ArtifactPane extends View {
                             TextView.markdown(`chat-md-${m.id}`, String(m.text || ""))
                               .selectable(true)
                               .raw_html(false)
-                              .on_link_click((url) => exec("open", [url]))
+                              .on_link_click((url) => { if (url) exec("open", [url]).catch(() => {}); })
                           )
                       : div().w_full().text_size(13).text_color(PAPER.ink).child(String(m.text || ""))
                   )
@@ -1066,10 +1152,11 @@ export default class ArtifactPane extends View {
                     .cursor_pointer()
                     .tooltip("Okundu işaretle ve kapat (arşivlemeden)")
                     .hover((st) => st.bg(PAPER.surface))
-                    .on_click(() => this.markReadAndClose(false))
+                    .on_mouse_down("left", (_ev, c2) => c2.stop_propagation())
+                    .on_click((_ev, c2) => { c2.stop_propagation(); this.markReadAndClose(false); })
                     .child(ic("eye", 13.5, PAPER.stone))
                 )
-                .child(textAction(s.finish, "btn-ack-finish", () => this.markReadAndClose(true), { primary: true, icon: "check", iconSize: 12, tooltip: "Anladım · Arşivle ve kapat" }))
+                .child(textAction(s.finish, "btn-ack-finish", (_ev, c2) => { c2.stop_propagation(); this.markReadAndClose(true); }, { primary: true, icon: "check", iconSize: 12, tooltip: "Anladım · Bitir, sidebar'dan kaldır ve kapat" }))
             )
             .child(hairline())
             .when(this.shareMenuOpen, (e2) =>
@@ -1405,7 +1492,7 @@ export default class ArtifactPane extends View {
             )
             .when(this.chatMode === "ask", (e2) =>
               e2.child(
-                textAction(this.powerMode ? s.powerMode : s.powerMode, "bar-power-toggle", (_ev, c2) => {
+                textAction(s.powerMode, "bar-power-toggle", (_ev, c2) => {
                   this.powerMode = !this.powerMode;
                   this.syncInputPlaceholder();
                   c2.notify();

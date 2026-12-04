@@ -40,6 +40,14 @@ function ageTr(iso) {
   return `${Math.floor(hr / 24)} gün önce`;
 }
 
+function enqueueArtifactAction(action) {
+  const prev = shared("artifacts.actionQueue");
+  const list = Array.isArray(prev) ? prev.slice(-31) : [];
+  const lastSeq = list.length ? (list[list.length - 1]?.seq || 0) : 0;
+  const seq = Math.max(Date.now(), lastSeq + 1);
+  setShared("artifacts.actionQueue", [...list, { ...action, seq }]);
+}
+
 export default class ArtifactHistory extends View {
   init(_props, cx) {
     this.filter = "all"; // "unread" | "all" | "archived"
@@ -65,12 +73,33 @@ export default class ArtifactHistory extends View {
   }
 
   openEntry(entry) {
-    setShared("artifacts.action", { type: "open", id: entry.id, seq: Date.now() });
+    enqueueArtifactAction({ type: "open", id: entry.id });
     this.dismiss();
   }
 
   ackEntry(entry) {
-    setShared("artifacts.action", { type: "ack-finish", id: entry.id, seq: Date.now() });
+    const hub = shared("artifacts") ?? {};
+    const order = Array.isArray(hub.order) ? hub.order : Object.keys(hub.byId || {});
+    const byId = { ...(hub.byId || {}) };
+    const now = Date.now();
+    if (entry?.id && byId[entry.id]) {
+      byId[entry.id] = { ...byId[entry.id], read_at: byId[entry.id].read_at || now, acked_at: now, archived: true };
+    }
+    if (entry?.terminal) {
+      for (const [id, e] of Object.entries(byId)) {
+        if (e?.terminal === entry.terminal && !e.read_at && !e.archived) {
+          byId[id] = { ...e, read_at: now, acked_at: now, archived: true };
+        }
+      }
+      const prevAcked = shared("artifacts.ackedTerminals") ?? {};
+      setShared("artifacts.ackedTerminals", { ...prevAcked, [entry.terminal]: now });
+    }
+    const unreadIds = order.filter((id) => {
+      const e = byId[id];
+      return Boolean(e && !e.read_at && !e.archived);
+    });
+    setShared("artifacts", { ...hub, byId, order, unreadIds, unreadCount: unreadIds.length, updatedAt: now });
+    enqueueArtifactAction({ type: "ack-finish", id: entry.id, terminal: entry.terminal || null, tab: entry.tab || null });
   }
 
   async shareEntry(entry, cx) {
@@ -95,6 +124,7 @@ export default class ArtifactHistory extends View {
             const byId = { ...hub.byId, [entry.id]: { ...hub.byId[entry.id], share_url: parsed.url } };
             setShared("artifacts", { ...hub, byId, updatedAt: Date.now() });
           }
+          enqueueArtifactAction({ type: "set-share-url", id: entry.id, url: parsed.url });
           notify({ title: "Paylaşım bağlantısı kopyalandı", body: parsed.url, level: "success" });
           cx.notify();
           return;
