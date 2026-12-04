@@ -134,6 +134,22 @@ function autoBucketBlocks(blocks) {
   return Object.values(buckets).filter((c) => c.blocks.length > 0);
 }
 
+function normResult(v) {
+  const s = String(v ?? "PASS").trim().toLowerCase();
+  if (["pass", "ok", "geçti", "gecti", "tamam", "hazır", "hazir", "true", "✓"].includes(s)) return "PASS";
+  if (["fail", "error", "hata", "kaldı", "kaldi", "false", "✕"].includes(s)) return "FAIL";
+  if (["partial", "warn", "warning", "kısmi", "kismi", "uyarı", "uyari", "◐"].includes(s)) return "PARTIAL";
+  return "PASS";
+}
+
+function normEnvStatus(v) {
+  const s = String(v ?? "PASS").trim().toLowerCase();
+  if (["pass", "ok", "hazır", "hazir", "ready", "geçti", "gecti", "güncel", "guncel", "✓"].includes(s)) return "PASS";
+  if (["fail", "error", "hata", "down", "kırık", "kirik", "✕"].includes(s)) return "FAIL";
+  if (["warn", "warning", "uyarı", "uyari", "eski", "geride", "partial"].includes(s)) return "WARN";
+  return "SKIP";
+}
+
 function normalizeArtifact(raw) {
   const data = structuredClone(raw);
   if (!data.version) data.version = "1";
@@ -142,6 +158,17 @@ function normalizeArtifact(raw) {
   if (!data.created_at) data.created_at = new Date().toISOString();
   if ((!Array.isArray(data.cards) || data.cards.length === 0) && Array.isArray(data.blocks)) {
     data.cards = autoBucketBlocks(data.blocks);
+  }
+  for (const card of data.cards || []) {
+    for (const b of card.blocks || []) {
+      if (b?.type === "proof_matrix" && Array.isArray(b.rows)) {
+        b.rows.forEach((r) => { if (r) r.result = normResult(r.result); });
+      } else if (b?.type === "check_suite" && Array.isArray(b.checks)) {
+        b.checks.forEach((c) => { if (c) c.result = normResult(c.result); });
+      } else if (b?.type === "env_matrix" && Array.isArray(b.envs || b.items)) {
+        (b.envs || b.items).forEach((e) => { if (e) e.status = normEnvStatus(e.status); });
+      }
+    }
   }
   return data;
 }

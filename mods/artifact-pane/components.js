@@ -50,11 +50,20 @@ export const PAPER = {
   dangerTint: "#F5E4E4"
 };
 
+function normStatus(v) {
+  const s = String(v ?? "PASS").trim().toLowerCase();
+  if (["pass", "ok", "geçti", "gecti", "hazır", "hazir", "tamam", "✓"].includes(s)) return "PASS";
+  if (["fail", "error", "hata", "kaldı", "kaldi", "✕"].includes(s)) return "FAIL";
+  if (["partial", "warn", "warning", "kısmi", "kismi", "uyarı", "uyari", "geride", "eski"].includes(s)) return "WARN";
+  return "SKIP";
+}
+
 export function semanticInk(tone) {
-  if (tone === "ok" || tone === "PASS" || tone === "TAMAMLANDI" || tone === "KAPANDI" || tone === "DÜŞÜK") return PAPER.ok;
-  if (tone === "danger" || tone === "FAIL" || tone === "DIŞ ENGEL" || tone === "KRİTİK") return PAPER.danger;
-  if (tone === "warn" || tone === "PARTIAL" || tone === "KARAR HAZIR" || tone === "YÜKSEK" || tone === "AÇIK" || tone === "ORTA") return PAPER.warn;
-  if (tone === "accent") return PAPER.accent;
+  const t = String(tone || "").trim().toLowerCase();
+  if (["ok", "pass", "tamamlandı", "tamamlandi", "kapandı", "kapandi", "düşük", "dusuk", "geçti", "gecti", "hazır"].includes(t)) return PAPER.ok;
+  if (["danger", "fail", "dış engel", "dis engel", "kritik", "hata", "error"].includes(t)) return PAPER.danger;
+  if (["warn", "warning", "partial", "karar hazır", "karar hazir", "yüksek", "yuksek", "açık", "acik", "orta", "geride"].includes(t)) return PAPER.warn;
+  if (t === "accent") return PAPER.accent;
   return PAPER.stone;
 }
 
@@ -278,7 +287,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
 
     case "proof_matrix": {
       const rows = block.rows || [];
-      const passCount = rows.filter((r) => r.result === "PASS").length;
+      const passCount = rows.filter((r) => normStatus(r.result) === "PASS").length;
       return surfaceCard()
         .child(slideHeading(block.title || s.proofTitle, div().px(8).py(2).rounded(10).bg(passCount === rows.length ? PAPER.okTint : PAPER.warnTint).text_size(11.5).font_semibold().text_color(passCount === rows.length ? PAPER.ok : PAPER.warn).child(`${passCount} / ${rows.length} geçti`), "shield-check", "ok"))
         .child(hairline())
@@ -287,7 +296,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
             .gap(0)
             .children(
               rows.map((r, idx) => {
-                const res = r.result || "PASS";
+                const res = normStatus(r.result);
                 const icName = res === "PASS" ? "circle-check" : res === "FAIL" ? "x-circle" : "alert-triangle";
                 return v_flex()
                   .w_full()
@@ -1324,7 +1333,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
             .flex_wrap()
             .gap(10)
             .children(envs.map((env) => {
-              const st = env.status || "PASS";
+              const st = normStatus(env.status);
               const col = semanticInk(st);
               const icName = st === "PASS" ? "circle-check" : st === "FAIL" ? "x-circle" : st === "WARN" ? "alert-triangle" : "clock";
               return v_flex()

@@ -99,11 +99,20 @@ function statusMeta(status) {
   return { label: "Dış engel", cls: "tone-danger", icon: "alert-triangle" };
 }
 
+function normRes(v) {
+  const s = String(v ?? "PASS").trim().toLowerCase();
+  if (["pass", "ok", "geçti", "gecti", "hazır", "hazir", "tamam", "✓"].includes(s)) return "PASS";
+  if (["fail", "error", "hata", "kaldı", "kaldi", "✕"].includes(s)) return "FAIL";
+  if (["partial", "warn", "warning", "kısmi", "kismi", "uyarı", "uyari", "geride", "eski"].includes(s)) return "WARN";
+  return "SKIP";
+}
+
 function toneClass(tone) {
-  if (tone === "ok" || tone === "PASS" || tone === "KAPANDI" || tone === "DÜŞÜK") return "tone-ok";
-  if (tone === "warn" || tone === "PARTIAL" || tone === "WARN" || tone === "ORTA" || tone === "AÇIK") return "tone-warn";
-  if (tone === "danger" || tone === "FAIL" || tone === "KRİTİK" || tone === "YÜKSEK") return "tone-danger";
-  if (tone === "accent") return "tone-accent";
+  const t = String(tone || "").trim().toLowerCase();
+  if (["ok", "pass", "kapandı", "kapandi", "düşük", "dusuk", "geçti", "gecti"].includes(t)) return "tone-ok";
+  if (["warn", "warning", "partial", "orta", "açık", "acik", "geride"].includes(t)) return "tone-warn";
+  if (["danger", "fail", "error", "kritik", "yüksek", "yuksek", "hata"].includes(t)) return "tone-danger";
+  if (t === "accent") return "tone-accent";
   return "stone";
 }
 
@@ -192,14 +201,14 @@ function renderBlock(b, ctx, opts = {}) {
 
     case "proof_matrix": {
       const rows = b.rows || [];
-      const pass = rows.filter((r) => r.result === "PASS").length;
+      const pass = rows.filter((r) => normRes(r.result) === "PASS").length;
       return `<section class="block surface-card">
         <div class="sec-head">
           <h2 class="serif-h2 with-ic">${svgIcon("shield-check", 18, "tone-ok")}${esc(b.title || "Kanıtlananlar")}</h2>
           <span class="badge ${pass === rows.length ? "badge-ok" : "badge-warn"}">${pass} / ${rows.length} geçti</span>
         </div>
         <div class="hairline-list">${rows.map((r) => {
-          const res = r.result || "PASS";
+          const res = normRes(r.result);
           const ic = res === "PASS" ? "circle-check" : res === "FAIL" ? "x-circle" : "alert-triangle";
           const cls = res === "PASS" ? "tone-ok" : res === "FAIL" ? "tone-danger" : "tone-warn";
           return `<div class="row-item">
@@ -519,7 +528,7 @@ function renderBlock(b, ctx, opts = {}) {
       return `<section class="block surface-card">
         <div class="sec-head"><h2 class="serif-h2 with-ic">${svgIcon("server", 18, "accent")}${esc(b.title || "Ortam ve makine durumu")}</h2></div>
         <div class="env-grid">${envs.map((e) => {
-          const st = e.status || "PASS";
+          const st = normRes(e.status);
           const ic = st === "PASS" ? "circle-check" : st === "FAIL" ? "x-circle" : st === "WARN" ? "alert-triangle" : "clock";
           const cls = toneClass(st);
           return `<div class="env-card">
@@ -803,7 +812,7 @@ function summarizeTrust(slides) {
     for (const b of sl.blocks || []) {
       if (b.type === "proof_matrix") {
         proofIdx = sIdx;
-        for (const r of b.rows || []) { proofTotal++; if (r.result === "PASS") proofPass++; }
+        for (const r of b.rows || []) { proofTotal++; if (normRes(r.result) === "PASS") proofPass++; }
       } else if (b.type === "unverified_gaps") {
         if (proofIdx < 0) proofIdx = sIdx;
         gaps = gaps.concat((b.items || []).filter(Boolean));
