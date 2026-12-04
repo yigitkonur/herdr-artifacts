@@ -802,9 +802,10 @@ export default class ArtifactPane extends View {
                     h_flex()
                       .gap(8)
                       .items_center()
-                      .child(svg("mods/workspace-chrome/spinner.svg").size(13).flex_none().text_color(PAPER.accent).spin(850))
+                      .child(svg("mods/workspace-chrome/spinner.svg").id("chat-spin").size(13).flex_none().text_color(PAPER.accent).spin(850))
                       .child(
                         div()
+                          .id("chat-think-frames")
                           .text_size(12)
                           .font_medium()
                           .text_color(PAPER.accent)
@@ -820,8 +821,8 @@ export default class ArtifactPane extends View {
                     v_flex()
                       .w_full()
                       .gap(5)
-                      .child(div().w("82%").h(8).rounded(4).bg(PAPER.rule).loop("opacity", { from: 0.28, to: 0.78, period: 1100, easing: "ease-in-out" }))
-                      .child(div().w("58%").h(8).rounded(4).bg(PAPER.rule).loop("opacity", { from: 0.72, to: 0.25, period: 1100, easing: "ease-in-out" }))
+                      .child(div().id("chat-shimmer-1").w("82%").h(8).rounded(4).bg(PAPER.rule).loop("opacity", { from: 0.28, to: 0.78, period: 1100, easing: "ease-in-out" }))
+                      .child(div().id("chat-shimmer-2").w("58%").h(8).rounded(4).bg(PAPER.rule).loop("opacity", { from: 0.72, to: 0.25, period: 1100, easing: "ease-in-out" }))
                   )
               )
             )
@@ -1048,7 +1049,7 @@ export default class ArtifactPane extends View {
                     .on_click((_ev, c2) => { this.shareMenuOpen = !this.shareMenuOpen; c2.notify(); })
                     .child(
                       this.sharing
-                        ? svg("mods/workspace-chrome/spinner.svg").size(12.5).flex_none().text_color(PAPER.accent).spin(850)
+                        ? svg("mods/workspace-chrome/spinner.svg").id("share-spin").size(12.5).flex_none().text_color(PAPER.accent).spin(850)
                         : ic("share-2", 12.5, Boolean(this.shareUrl || this.shareMenuOpen) ? PAPER.accent : PAPER.stone)
                     )
                     .child(div().text_size(12).font_medium().text_color(Boolean(this.shareUrl || this.shareMenuOpen) ? PAPER.accent : PAPER.stone).child(this.sharing ? "Yükleniyor" : (this.shareUrl ? "Link" : s.share)))
@@ -1139,12 +1140,12 @@ export default class ArtifactPane extends View {
                 h_flex()
                   .gap(9)
                   .items_center()
-                  .child(svg("mods/workspace-chrome/spinner.svg").size(15).flex_none().text_color(PAPER.accent).spin(850))
+                  .child(svg("mods/workspace-chrome/spinner.svg").id("manifest-spin").size(15).flex_none().text_color(PAPER.accent).spin(850))
                   .child(div().text_size(13).font_medium().text_color(PAPER.stone).child(s.loading))
               )
-              .child(div().w("68%").h(22).rounded(5).bg(PAPER.surface).loop("opacity", { from: 0.35, to: 0.85, period: 1100, easing: "ease-in-out" }))
-              .child(div().w("90%").h(12).rounded(4).bg(PAPER.surface).loop("opacity", { from: 0.75, to: 0.3, period: 1100, easing: "ease-in-out" }))
-              .child(div().w("74%").h(12).rounded(4).bg(PAPER.surface).loop("opacity", { from: 0.35, to: 0.85, period: 1100, easing: "ease-in-out" }))
+              .child(div().id("load-shimmer-1").w("68%").h(22).rounded(5).bg(PAPER.surface).loop("opacity", { from: 0.35, to: 0.85, period: 1100, easing: "ease-in-out" }))
+              .child(div().id("load-shimmer-2").w("90%").h(12).rounded(4).bg(PAPER.surface).loop("opacity", { from: 0.75, to: 0.3, period: 1100, easing: "ease-in-out" }))
+              .child(div().id("load-shimmer-3").w("74%").h(12).rounded(4).bg(PAPER.surface).loop("opacity", { from: 0.35, to: 0.85, period: 1100, easing: "ease-in-out" }))
           : this.error
             ? div().flex_1().p(28).text_size(13.5).text_color(PAPER.danger).child(this.error)
             : div()
@@ -1460,7 +1461,7 @@ export default class ArtifactPane extends View {
                 .on_click((_ev, c2) => { c2.spawn(async (acx) => this.handlePrimarySubmit(acx)); })
                 .child(
                   this.chatBusy
-                    ? svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(PAPER.bg).spin(800)
+                    ? svg("mods/workspace-chrome/spinner.svg").id("submit-spin").size(12).flex_none().text_color(PAPER.bg).spin(800)
                     : ic("send", 12, PAPER.bg)
                 )
                 .child(div().text_size(12).font_medium().text_color(PAPER.bg).child(this.chatMode === "send" ? s.sendBtn : (this.chatBusy ? "Soruyor" : s.askBtn)))
