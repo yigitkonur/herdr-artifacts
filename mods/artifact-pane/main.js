@@ -4,7 +4,7 @@
 // their own dedicated full-pane Story slides so nothing is ever clipped below the fold.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, Input, InputState } from "gpui-base";
+import { v_flex, h_flex, Input, InputState, ScrollHandle } from "gpui-base";
 import {
   appHome, checking, closeOverlay, exec, focused, home, notify, openOverlay,
   panes, props, readTextFile, run, setShared, shared, spaces, terminals, window, writeTextFile
@@ -211,6 +211,8 @@ export default class ArtifactPane extends View {
     this.nextNoteInput.on("blur", () => { this.inputFocused = false; });
 
     this.reviseInput = InputState.new({ placeholder: "Taslağı düzenle veya yeniden yazım notu ver…" });
+    this.storyScroll = ScrollHandle.new();
+    this.chatScroll = ScrollHandle.new();
 
     if (!checking()) {
       cx.spawn(async (acx) => {
@@ -226,6 +228,31 @@ export default class ArtifactPane extends View {
         if (window()?.visible !== false) this.checkReload(acx);
       });
     }
+  }
+
+  async close() {
+    try { this.storyScroll?.release?.(); } catch {}
+    try { this.chatScroll?.release?.(); } catch {}
+  }
+
+  scrollStoryToTop() {
+    try { this.storyScroll?.scroll_to_item(0); } catch {}
+  }
+
+  scrollChatToBottom() {
+    try {
+      const bottomIdx = this.chatMessages.length + (this.chatBusy ? 1 : 0);
+      this.chatScroll?.scroll_to_item(bottomIdx);
+    } catch {}
+  }
+
+  goToSlide(nextIndex, cx, opts = {}) {
+    const maxIdx = Math.max(0, this.slides.length - 1);
+    this.cardIndex = Math.max(0, Math.min(maxIdx, nextIndex));
+    if (opts.exitVertical) this.verticalMode = false;
+    this.scrollStoryToTop();
+    if (opts.focus !== false) this.handle.focus();
+    cx?.notify?.();
   }
 
   findLatestForSelf() {
@@ -323,6 +350,7 @@ export default class ArtifactPane extends View {
       if (!this.terminalAddr && parsed.terminal) this.terminalAddr = parsed.terminal;
       this.loading = false;
       this.syncInputPlaceholder();
+      this.scrollStoryToTop();
       cx.notify();
       await this.preloadAllMedia(cx, seq);
     } catch (err) {
@@ -480,6 +508,7 @@ export default class ArtifactPane extends View {
     this.chatBusy = true;
     const historySnapshot = [...this.chatMessages];
     this.chatMessages.push({ id: `u-${Date.now()}`, role: "user", text: question });
+    this.scrollChatToBottom();
     cx.notify();
 
     const target = this.resolveTargetTerminal();
@@ -513,6 +542,7 @@ export default class ArtifactPane extends View {
         proposal: null
       });
     }
+    this.scrollChatToBottom();
     cx.notify();
   }
 
@@ -686,16 +716,20 @@ export default class ArtifactPane extends View {
 
     const k = e.key;
     if (k === "right") {
-      this.cardIndex = Math.min(slides.length - 1, this.cardIndex + 1);
-      cx.stop_propagation(); cx.notify();
+      cx.stop_propagation();
+      this.goToSlide(this.cardIndex + 1, cx, { focus: false });
     } else if (k === "left") {
-      this.cardIndex = Math.max(0, this.cardIndex - 1);
-      cx.stop_propagation(); cx.notify();
+      cx.stop_propagation();
+      this.goToSlide(this.cardIndex - 1, cx, { focus: false });
     } else if (k >= "1" && k <= "9") {
       const idx = Number(k) - 1;
-      if (idx < slides.length) { this.cardIndex = idx; cx.stop_propagation(); cx.notify(); }
+      if (idx < slides.length) {
+        cx.stop_propagation();
+        this.goToSlide(idx, cx, { focus: false });
+      }
     } else if (k === "v") {
       this.verticalMode = !this.verticalMode;
+      this.scrollStoryToTop();
       cx.stop_propagation(); cx.notify();
     } else if (k === "space") {
       const slide = slides[this.cardIndex];
@@ -777,7 +811,11 @@ export default class ArtifactPane extends View {
           .justify_between()
           .cursor_pointer()
           .hover((st) => st.bg(PAPER.surface))
-          .on_click((_e, c2) => { this.chatOpen = !this.chatOpen; c2.notify(); })
+          .on_click((_e, c2) => {
+            this.chatOpen = !this.chatOpen;
+            if (this.chatOpen) this.scrollChatToBottom();
+            c2.notify();
+          })
           .border_b_1()
           .border_color(PAPER.rule)
           .child(
@@ -792,7 +830,12 @@ export default class ArtifactPane extends View {
             h_flex()
               .gap(6)
               .child(textAction(s.clearChat, "chat-clear", (_e, c2) => { c2.stop_propagation(); this._chatSeq++; this.chatBusy = false; this.chatMessages = []; this.chatOpen = false; c2.notify(); }))
-              .child(textAction(this.chatOpen ? "Gizle" : "Göster", "chat-fold", (_e, c2) => { c2.stop_propagation(); this.chatOpen = !this.chatOpen; c2.notify(); }))
+              .child(textAction(this.chatOpen ? "Gizle" : "Göster", "chat-fold", (_e, c2) => {
+                c2.stop_propagation();
+                this.chatOpen = !this.chatOpen;
+                if (this.chatOpen) this.scrollChatToBottom();
+                c2.notify();
+              }))
           )
       )
       .when(this.chatOpen, (el) =>
@@ -802,6 +845,7 @@ export default class ArtifactPane extends View {
             .flex_1()
             .min_h(0)
             .overflow_y_scrollbar()
+            .track_scroll(this.chatScroll)
             .px(16)
             .py(10)
             .gap(10)
@@ -961,6 +1005,7 @@ export default class ArtifactPane extends View {
                   )
               )
             )
+            .child(div().id("chat-bottom-sentinel").h(1).w_full().flex_none())
         )
       );
   }
@@ -1089,7 +1134,7 @@ export default class ArtifactPane extends View {
                         .cursor_pointer()
                         .tooltip(`${idx + 1}. ${sl.label}`)
                         .bg(!this.verticalMode && idx === this.cardIndex ? PAPER.accent : idx < this.cardIndex ? PAPER.inkSoft : PAPER.rule)
-                        .on_click((_ev, c2) => { this.cardIndex = idx; this.verticalMode = false; this.handle.focus(); c2.notify(); })
+                        .on_click((_ev, c2) => this.goToSlide(idx, c2, { exitVertical: true }))
                     )
                   )
               )
@@ -1146,7 +1191,7 @@ export default class ArtifactPane extends View {
                           .tooltip("Kart görünümü (V)")
                           .when(!this.verticalMode, (e3) => e3.bg(PAPER.surfaceHigh))
                           .hover((st) => st.bg(PAPER.surfaceHigh))
-                          .on_click((_ev, c2) => { this.verticalMode = false; c2.notify(); })
+                          .on_click((_ev, c2) => { this.verticalMode = false; this.scrollStoryToTop(); c2.notify(); })
                           .child(ic("columns", 12.5, !this.verticalMode ? PAPER.ink : PAPER.stone))
                       )
                       .child(
@@ -1160,7 +1205,7 @@ export default class ArtifactPane extends View {
                           .tooltip("Tam sayfa görünümü (V)")
                           .when(this.verticalMode, (e3) => e3.bg(PAPER.surfaceHigh))
                           .hover((st) => st.bg(PAPER.surfaceHigh))
-                          .on_click((_ev, c2) => { this.verticalMode = true; c2.notify(); })
+                          .on_click((_ev, c2) => { this.verticalMode = true; this.scrollStoryToTop(); c2.notify(); })
                           .child(ic("layers", 12.5, this.verticalMode ? PAPER.accent : PAPER.stone))
                       )
                   )
@@ -1298,9 +1343,11 @@ export default class ArtifactPane extends View {
                     .flex_1()
                     .min_h(0)
                     .overflow_y_scrollbar()
+                    .track_scroll(this.storyScroll)
                     .px(!this.verticalMode && slides.length > 1 ? 42 : 26)
                     .py(14)
                     .gap(12)
+                    .child(div().id("story-top-sentinel").h(0).w_full().flex_none())
                     .children(
                       (this.verticalMode ? slides : activeSlide ? [activeSlide] : []).map((slide, localIdx) => {
                         const realIdx = this.verticalMode ? localIdx : this.cardIndex;
@@ -1355,7 +1402,7 @@ export default class ArtifactPane extends View {
                                         )
                                     )
                                     .when(cue.proofSlideIdx > 0, (e3) =>
-                                      e3.child(textAction("Kanıta git", "cover-go-proof", (_ev, c2) => { this.cardIndex = cue.proofSlideIdx; this.verticalMode = false; c2.notify(); }, { color: cue.gapCount > 0 ? PAPER.warn : PAPER.ok, iconRight: "chevron-right", iconSize: 12 }))
+                                      e3.child(textAction("Kanıta git", "cover-go-proof", (_ev, c2) => this.goToSlide(cue.proofSlideIdx, c2, { exitVertical: true }), { color: cue.gapCount > 0 ? PAPER.warn : PAPER.ok, iconRight: "chevron-right", iconSize: 12 }))
                                     )
                                 )
                                 .child(
@@ -1374,7 +1421,7 @@ export default class ArtifactPane extends View {
                                       )
                                     )
                                     .when(cue.nextSlideIdx > 0, (e3) =>
-                                      e3.child(textAction("Adımlara git", "cover-go-next", (_ev, c2) => { this.cardIndex = cue.nextSlideIdx; this.verticalMode = false; c2.notify(); }, { color: PAPER.accent, iconRight: "chevron-right", iconSize: 12 }))
+                                      e3.child(textAction("Adımlara git", "cover-go-next", (_ev, c2) => this.goToSlide(cue.nextSlideIdx, c2, { exitVertical: true }), { color: PAPER.accent, iconRight: "chevron-right", iconSize: 12 }))
                                     )
                                 )
                             )
@@ -1401,7 +1448,7 @@ export default class ArtifactPane extends View {
                       .cursor_pointer()
                       .tooltip("Önceki kart (←)")
                       .hover((st) => st.bg(PAPER.accentTint).border_color(PAPER.accent))
-                      .on_click((_ev, c2) => { this.cardIndex--; this.handle.focus(); c2.notify(); })
+                      .on_click((_ev, c2) => this.goToSlide(this.cardIndex - 1, c2))
                       .child(ic("chevron-left", 16, PAPER.ink))
                   )
                 )
@@ -1422,7 +1469,7 @@ export default class ArtifactPane extends View {
                       .cursor_pointer()
                       .tooltip("Sonraki kart (→)")
                       .hover((st) => st.bg(PAPER.accentTint).border_color(PAPER.accent))
-                      .on_click((_ev, c2) => { this.cardIndex++; this.handle.focus(); c2.notify(); })
+                      .on_click((_ev, c2) => this.goToSlide(this.cardIndex + 1, c2))
                       .child(ic("chevron-right", 16, PAPER.accent))
                   )
                 )
@@ -1445,7 +1492,7 @@ export default class ArtifactPane extends View {
             .bg(PAPER.bg)
             .child(
               this.cardIndex > 0
-                ? textAction(slides[this.cardIndex - 1].label, "story-prev", (_e, c2) => { this.cardIndex--; this.handle.focus(); c2.notify(); }, { color: PAPER.inkSoft, icon: "chevron-left", iconSize: 13 })
+                ? textAction(slides[this.cardIndex - 1].label, "story-prev", (_e, c2) => this.goToSlide(this.cardIndex - 1, c2), { color: PAPER.inkSoft, icon: "chevron-left", iconSize: 13 })
                 : div().w(72)
             )
             .child(
@@ -1462,7 +1509,7 @@ export default class ArtifactPane extends View {
                           .text_size(11.5)
                           .when(idx === this.cardIndex, (e2) => e2.font_semibold().text_color(PAPER.ink))
                           .when(idx !== this.cardIndex, (e2) => e2.text_color(PAPER.faint).hover((st) => st.text_color(PAPER.inkSoft)))
-                          .on_click((_ev, c2) => { this.cardIndex = idx; this.handle.focus(); c2.notify(); })
+                          .on_click((_ev, c2) => this.goToSlide(idx, c2))
                           .child(this.shortSlideLabel(sl.label))
                           .tooltip(`${idx + 1}. ${sl.label}`)
                       )
@@ -1470,7 +1517,7 @@ export default class ArtifactPane extends View {
             )
             .child(
               this.cardIndex < slides.length - 1
-                ? textAction(slides[this.cardIndex + 1].label, "story-next", (_e, c2) => { this.cardIndex++; this.handle.focus(); c2.notify(); }, { color: PAPER.accent, iconRight: "chevron-right", iconSize: 13 })
+                ? textAction(slides[this.cardIndex + 1].label, "story-next", (_e, c2) => this.goToSlide(this.cardIndex + 1, c2), { color: PAPER.accent, iconRight: "chevron-right", iconSize: 13 })
                 : div().w(72)
             )
         )

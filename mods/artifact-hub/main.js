@@ -150,9 +150,20 @@ export default class ArtifactHub extends View {
       }
     }
 
+    const unreadRank = (e) => {
+      if (e.stale) return 0;
+      if (e.status === "DIŞ ENGEL") return 3;
+      if (e.status === "KARAR HAZIR") return 2;
+      return 1;
+    };
     const unread = this.order
       .map((id) => this.byId[id])
-      .filter((e) => e && !e.read_at && !e.archived);
+      .filter((e) => e && !e.read_at && !e.archived)
+      .sort((a, b) => {
+        const rd = unreadRank(b) - unreadRank(a);
+        if (rd !== 0) return rd;
+        return (Date.parse(b.created_at || "") || 0) - (Date.parse(a.created_at || "") || 0);
+      });
 
     // Maintain latest-by-tab and latest-by-terminal maps so open artifact-panes NEVER stay stuck on v6 when v7 lands!
     const latestByTab = {};
