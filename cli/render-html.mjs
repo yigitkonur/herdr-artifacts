@@ -132,13 +132,42 @@ function renderQuietGit(git) {
   return `<div class="git-line">${parts.join('<span class="sep">/</span>')}</div>${warn}`;
 }
 
+function capFirstTr(str) {
+  const s = String(str || "");
+  if (!s) return s;
+  const firstWord = s.split(/\s+/)[0] || "";
+  if (!/^[a-zçğıiöşü]+$/u.test(firstWord)) return s;
+  const ch = s[0];
+  const upper = ch === "i" ? "İ" : ch === "ı" ? "I" : ch.toLocaleUpperCase("tr-TR");
+  return upper + s.slice(1);
+}
+
+function isTechnicalErrorQuote(str) {
+  const s = String(str || "").trim();
+  if (!s) return false;
+  return /\b(os error|herdr\.exec|ENOENT|E2BIG|EACCES|ECONNREFUSED|ETIMEDOUT|ERR_[A-Z_]+|TypeError|ReferenceError|SyntaxError|RangeError|Error:|Exception:|cannot run|command not found|exit code|exit \d+|status 5\d\d|Argument list too long|Segmentation fault|panicked at)\b/i.test(s)
+    || /^\$\s+/.test(s);
+}
+
+function looksLikeCommandOrCode(str) {
+  const s = String(str || "").trim();
+  if (!s) return false;
+  if (/^\$\s+/.test(s)) return true;
+  if (/^(GET|POST|PUT|PATCH|DELETE|HEAD|HTTP\/\d)\s+/i.test(s)) return true;
+  if (/^https?:\/\/\S+$/i.test(s)) return true;
+  if (/^exit\s+\d+\b/i.test(s)) return true;
+  if (/^[a-z0-9_./~-]+\.[a-z0-9]{1,5}(:\d+)?$/i.test(s)) return true;
+  if (/^[a-z0-9_./-]+\s+--[a-z0-9-]+/i.test(s) && s.length < 110 && !/[çğıöşüÇĞİÖŞÜ]/.test(s)) return true;
+  return false;
+}
+
 function boldLeadHtml(text) {
   const s = String(text || "");
   const idx = s.indexOf(":");
   if (idx > 1 && idx <= 56 && !s.slice(0, idx).includes("http")) {
-    return `<strong class="lead-anchor">${esc(s.slice(0, idx + 1))}</strong> ${esc(s.slice(idx + 1).trim())}`;
+    return `<strong class="lead-anchor">${esc(s.slice(0, idx + 1))}</strong> ${esc(capFirstTr(s.slice(idx + 1).trim()))}`;
   }
-  return esc(s);
+  return esc(capFirstTr(s));
 }
 
 function renderColoredDiff(diffText) {
@@ -207,10 +236,19 @@ function renderBlock(b, ctx, opts = {}) {
     case "proof_matrix": {
       const rows = b.rows || b.items || [];
       const pass = rows.filter((r) => normRes(r.result || r.status) === "PASS").length;
+      const fail = rows.filter((r) => normRes(r.result || r.status) === "FAIL").length;
+      const open = rows.length - pass;
+      const allPass = pass === rows.length;
+      const badgeCls = allPass ? "badge-ok" : fail > 0 ? "badge-danger" : "badge-warn";
+      const badgeTxt = allPass
+        ? `${pass} / ${rows.length} geçti`
+        : fail > 0
+          ? `${pass} geçti · ${fail} hata`
+          : `${pass} geçti · ${open} açık`;
       return `<section class="block surface-card">
         <div class="sec-head">
           <h2 class="serif-h2 with-ic">${svgIcon("shield-check", 18, "tone-ok")}${esc(b.title || "Kanıtlananlar")}</h2>
-          <span class="badge ${pass === rows.length ? "badge-ok" : "badge-warn"}">${pass} / ${rows.length} geçti</span>
+          <span class="badge ${badgeCls}">${badgeTxt}</span>
         </div>
         <div class="hairline-list">${rows.map((r) => {
           const res = normRes(r.result || r.status);
@@ -218,11 +256,12 @@ function renderBlock(b, ctx, opts = {}) {
           const cls = res === "PASS" ? "tone-ok" : res === "FAIL" ? "tone-danger" : "tone-warn";
           const claim = r.claim || r.title || r.label || r.check || "";
           const evidence = r.evidence || r.detail || r.proof || "";
+          const evCls = looksLikeCommandOrCode(evidence) ? "row-sub mono-hint" : "row-sub";
           return `<div class="row-item">
             <span class="row-mark ${cls}">${svgIcon(ic, 16)}</span>
             <div class="grow">
               <div class="row-title">${esc(claim)}</div>
-              ${evidence ? `<div class="row-sub mono-hint">${esc(evidence)}</div>` : ""}
+              ${evidence ? `<div class="${evCls}">${esc(evidence)}</div>` : ""}
             </div>
           </div>`;
         }).join("")}</div>
@@ -484,12 +523,17 @@ function renderBlock(b, ctx, opts = {}) {
       const headers = b.headers || [];
       const rows = b.rows || [];
       const recCol = typeof b.recommended_col === "number" ? b.recommended_col : -1;
+      const col0MaxLen = Math.max(
+        String(headers[0] || "").length,
+        ...rows.map((r) => String(Array.isArray(r) ? (r[0] ?? "") : "").length)
+      );
+      const compactCol0 = headers.length === 3 && col0MaxLen <= 28;
       return `<section class="block wide-stage surface-card">
         <div class="sec-head"><h2 class="serif-h2 with-ic">${svgIcon("table", 18, "accent")}${esc(b.title || "Karşılaştırma")}</h2></div>
         <div class="tbl-wrap">
           <table class="cmp-table">
-            <thead><tr>${headers.map((h, i) => `<th class="${i === recCol ? "rec-col" : ""}">${esc(h)}${i === recCol ? ` <span class="badge badge-accent">Önerilen</span>` : ""}</th>`).join("")}</tr></thead>
-            <tbody>${rows.map((r) => `<tr>${(Array.isArray(r) ? r : []).map((cell, i) => `<td class="${i === 0 ? "strong" : ""} ${i === recCol ? "rec-col" : ""}">${formatTableCell(cell)}</td>`).join("")}</tr>`).join("")}</tbody>
+            <thead><tr>${headers.map((h, i) => `<th class="${i === 0 && compactCol0 ? "col-compact " : ""}${i === recCol ? "rec-col rec-head" : ""}">${esc(h)}${i === recCol ? ` <span class="rec-chk">${svgIcon("check", 13)}</span>` : ""}</th>`).join("")}</tr></thead>
+            <tbody>${rows.map((r) => `<tr>${(Array.isArray(r) ? r : []).map((cell, i) => `<td class="${i === 0 ? (compactCol0 ? "strong col-compact" : "strong") : ""} ${i === recCol ? "rec-col" : ""}">${formatTableCell(cell)}</td>`).join("")}</tr>`).join("")}</tbody>
           </table>
         </div>
       </section>`;
@@ -604,10 +648,11 @@ function renderBlock(b, ctx, opts = {}) {
     }
 
     case "bento_cards": {
-      const cols = b.columns === 3 ? 3 : 2;
+      const items = b.items || [];
+      const cols = items.length === 4 ? "2x2" : (b.columns === 3 ? "3" : "2");
       return `<section class="block wide-stage">
         ${b.title ? `<div class="sec-head"><h2 class="serif-h2 with-ic">${svgIcon("layers", 18, "accent")}${esc(b.title)}</h2></div>` : ""}
-        <div class="bento-grid cols-${cols}">${(b.items || []).map((it) => `
+        <div class="bento-grid cols-${cols}">${items.map((it) => `
           <div class="surface-card bento-item">
             <div class="bento-top">
               <span class="with-ic small stone">${svgIcon(it.icon || "sparkles", 15, toneClass(it.tone || "accent"))}${esc(it.eyebrow || "")}</span>
@@ -637,15 +682,18 @@ function renderBlock(b, ctx, opts = {}) {
         }).join("")}</div>
       </section>`;
 
-    case "callout_quote":
-      return `<section class="block quote-card ${b.tone === "warn" ? "quote-warn" : b.tone === "ok" ? "quote-ok" : ""}">
-        <div class="quote-ic">${svgIcon(b.icon || "quote", 18)}</div>
+    case "callout_quote": {
+      const isTech = Boolean(b.mono) || isTechnicalErrorQuote(b.quote);
+      const toneCls = b.tone === "warn" ? "quote-warn" : b.tone === "ok" ? "quote-ok" : b.tone === "danger" ? "quote-danger" : "";
+      return `<section class="block quote-card ${toneCls}${isTech ? " quote-tech" : ""}">
+        <div class="quote-ic">${svgIcon(b.icon || (isTech ? "terminal" : "quote"), 18)}</div>
         <div class="grow">
-          ${b.label ? `<div class="small strong stone" style="margin-bottom:4px">${esc(b.label)}</div>` : ""}
-          <blockquote class="serif-quote">${esc(b.quote || "")}</blockquote>
+          ${b.label ? `<div class="small strong ${b.tone ? toneClass(b.tone) : "stone"}" style="margin-bottom:4px">${esc(b.label)}</div>` : ""}
+          <blockquote class="${isTech ? "mono-quote" : "serif-quote"}">${esc(b.quote || "")}</blockquote>
           ${b.author ? `<div class="small stone" style="margin-top:6px">— ${esc(b.author)}</div>` : ""}
         </div>
       </section>`;
+    }
 
     case "tree_map":
       return `<section class="block surface-card">
@@ -683,29 +731,40 @@ function renderBlock(b, ctx, opts = {}) {
       const files = b.files || b.items || b.changes || [];
       const totalAdd = files.reduce((acc, f) => acc + (Number(f.added) || 0), 0);
       const totalDel = files.reduce((acc, f) => acc + (Number(f.removed) || 0), 0);
+      const listHtml = `<div class="hairline-list">${files.map((f) => {
+        const fPath = typeof f === "string" ? f : (f.path || f.file || f.name || "");
+        const fWhy = typeof f === "object" ? (f.why || f.reason || f.summary || f.note || "") : "";
+        const addN = typeof f === "object" ? (Number(f.added) || 0) : 0;
+        const delN = typeof f === "object" ? (Number(f.removed) || 0) : 0;
+        const statsHtml = addN > 0 || delN > 0
+          ? `<span class="mono small tone-ok">+${esc(addN)}</span><span class="mono small tone-danger">-${esc(delN)}</span>`
+          : "";
+        return `<div class="file-line">
+          <span class="mono small strong grow">${esc(fPath)}</span>
+          ${statsHtml}
+          ${fWhy ? `<div class="row-sub full">${esc(fWhy)}</div>` : ""}
+        </div>`;
+      }).join("")}</div>`;
+      const statsBadge = totalAdd > 0 || totalDel > 0
+        ? `<span class="badge mono"><span class="tone-ok">+${totalAdd}</span> <span class="tone-danger">-${totalDel}</span></span>`
+        : "";
+      if (files.length <= 5) {
+        return `<section class="block surface-card">
+          <div class="sec-head">
+            <h2 class="serif-h2 with-ic">${svgIcon("file-code", 16, "accent")}${esc(b.title || `Değişen dosyalar (${files.length})`)}</h2>
+            ${statsBadge}
+          </div>
+          ${listHtml}
+        </section>`;
+      }
       return `<section class="block surface-card">
         <details class="ui-details" open>
           <summary class="ui-acc-btn">
             <span class="accent">${svgIcon("file-code", 16)}</span>
             <span class="serif-h2 grow" style="font-size:18px">${esc(b.title || `Değişen dosyalar (${files.length})`)}</span>
-            ${totalAdd > 0 || totalDel > 0 ? `<span class="badge mono"><span class="tone-ok">+${totalAdd}</span> <span class="tone-danger">-${totalDel}</span></span>` : ""}
+            ${statsBadge}
           </summary>
-          <div class="ui-acc-panel">
-            <div class="hairline-list">${files.map((f) => {
-              const fPath = typeof f === "string" ? f : (f.path || f.file || f.name || "");
-              const fWhy = typeof f === "object" ? (f.why || f.reason || f.summary || f.note || "") : "";
-              const addN = typeof f === "object" ? (Number(f.added) || 0) : 0;
-              const delN = typeof f === "object" ? (Number(f.removed) || 0) : 0;
-              const statsHtml = addN > 0 || delN > 0
-                ? `<span class="mono small tone-ok">+${esc(addN)}</span><span class="mono small tone-danger">-${esc(delN)}</span>`
-                : "";
-              return `<div class="file-line">
-                <span class="mono small strong grow">${esc(fPath)}</span>
-                ${statsHtml}
-                ${fWhy ? `<div class="row-sub full">${esc(fWhy)}</div>` : ""}
-              </div>`;
-            }).join("")}</div>
-          </div>
+          <div class="ui-acc-panel">${listHtml}</div>
         </details>
       </section>`;
     }
@@ -713,18 +772,32 @@ function renderBlock(b, ctx, opts = {}) {
     case "key_diff": {
       const diffText = String(b.diff || b.patch || b.code || b.content || "");
       const diffFile = b.file || b.path || "";
+      const lineCount = diffText.split("\n").length;
+      const bodyHtml = `<div class="diff-wrap">
+        <button type="button" class="text-btn diff-copy with-ic" data-copy="${esc(diffText)}">${svgIcon("copy", 12)}Kopyala</button>
+        <pre class="code-strip diff-code">${renderColoredDiff(diffText)}</pre>
+      </div>`;
+      if (lineCount <= 14) {
+        return `<section class="block surface-card">
+          <div class="sec-head" style="align-items:flex-start">
+            <div class="grow">
+              <h2 class="serif-h2 with-ic">${svgIcon("file-code", 16, "accent")}${esc(b.title || "Kritik fark")}</h2>
+              ${diffFile ? `<div class="mono small stone" style="margin-top:2px;padding-left:22px">${esc(diffFile)}</div>` : ""}
+            </div>
+          </div>
+          ${bodyHtml}
+        </section>`;
+      }
       return `<section class="block surface-card">
         <details class="ui-details" open>
           <summary class="ui-acc-btn">
             <span class="accent">${svgIcon("file-code", 16)}</span>
-            <span class="serif-h2 grow" style="font-size:18px">${esc(b.title || "Kritik fark")}${diffFile ? ` (${esc(diffFile)})` : ""}</span>
-          </summary>
-          <div class="ui-acc-panel">
-            <div class="diff-wrap">
-              <button type="button" class="text-btn diff-copy with-ic" data-copy="${esc(diffText)}">${svgIcon("copy", 12)}Kopyala</button>
-              <pre class="code-strip diff-code">${renderColoredDiff(diffText)}</pre>
+            <div class="grow">
+              <div class="serif-h2" style="font-size:18px">${esc(b.title || "Kritik fark")}</div>
+              ${diffFile ? `<div class="mono small stone">${esc(diffFile)}</div>` : ""}
             </div>
-          </div>
+          </summary>
+          <div class="ui-acc-panel">${bodyHtml}</div>
         </details>
       </section>`;
     }
@@ -800,6 +873,7 @@ function renderBlock(b, ctx, opts = {}) {
     case "next_actions_picker": {
       const items = b.items || [];
       const def = items.find((x) => x.recommended) || items[0] || null;
+      const recCount = items.filter((x) => x.recommended).length;
       return `<section class="block picker-block">
         <div class="sec-head">
           <h2 class="serif-h2 with-ic">${svgIcon("send", 17, "accent")}${esc(b.title || "Buradan sonra ne yapalım?")}</h2>
@@ -821,7 +895,11 @@ function renderBlock(b, ctx, opts = {}) {
           </div>
           <div class="insp-detail">${esc(def.detail || def.prompt || "")}</div>
         </div>` : ""}
-        <div class="picker-out">
+        <div class="surface-card picker-empty-bar">
+          <span class="with-ic small stone">${svgIcon("terminal", 14)}Madde seçince talimat burada hazırlanır</span>
+          ${items.length ? `<button type="button" class="rec-pick-btn with-ic">${svgIcon("sparkles", 12)}${recCount > 0 ? `Önerilenleri seç (${recCount})` : "İlkini seç"}</button>` : ""}
+        </div>
+        <div class="picker-out" hidden>
           <textarea class="picker-text" readonly placeholder="Yukarıdan seçenek işaretle; talimat burada birleşir…"></textarea>
           <div class="picker-btns">
             <button type="button" class="ink-btn picker-copy with-ic">${svgIcon("copy", 13)}Talimatı kopyala</button>
@@ -1156,7 +1234,7 @@ export function renderArtifactHtml(artifact, opts = {}) {
     .dash-ic { color: var(--accent); margin-top: 3px; flex: none; }
 
     .kpi-card {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 16px;
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 16px; align-items: start;
       background: var(--ui-surface); border: 1px solid var(--ui-border); border-radius: 8px;
       padding: 16px 18px; box-shadow: var(--shadow-sm);
     }
@@ -1175,10 +1253,15 @@ export function renderArtifactHtml(artifact, opts = {}) {
     .row-sub { font-size: 12.5px; color: var(--ui-muted-foreground); margin-top: 2px; }
 
     .callout, .trust-cue {
-      padding: 13px 16px; border-radius: 7px; border-left: 3px solid var(--warn); background: var(--warn-tint);
+      position: relative; padding: 13px 16px 13px 20px; border-radius: 8px; border: 1px solid var(--ui-border); background: var(--warn-tint);
     }
-    .callout-ok { border-color: var(--ok); background: var(--ok-tint); }
-    .callout-danger { border-color: var(--danger); background: var(--danger-tint); color: var(--danger); display: flex; gap: 8px; align-items: flex-start; }
+    .callout::before, .trust-cue::before {
+      content: ""; position: absolute; left: 8px; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--warn);
+    }
+    .callout-ok { background: var(--ok-tint); }
+    .callout-ok::before { background: var(--ok); }
+    .callout-danger { background: var(--danger-tint); color: var(--danger); display: flex; gap: 8px; align-items: flex-start; }
+    .callout-danger::before { background: var(--danger); }
     .callout-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; gap: 10px; }
     .callout p { margin: 4px 0 0; }
     .trust-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
@@ -1224,6 +1307,15 @@ export function renderArtifactHtml(artifact, opts = {}) {
     .img-frame.ok { border-color: var(--ok); }
     .img-frame.accent-frame { border-color: var(--accent); }
     .img-frame img { width: 100%; display: block; }
+    .img-frame img.is-tall, .scrub-img.is-tall, .annot-stage img.is-tall {
+      aspect-ratio: 4 / 3; object-fit: cover; object-position: top center;
+    }
+    .tall-pill {
+      position: absolute; left: 8px; bottom: 8px; display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 7px; border-radius: 5px; font-family: var(--mono); font-size: 10.5px; font-weight: 600;
+      background: rgba(243, 228, 220, 0.95); color: var(--accent); border: 1px solid rgba(184, 80, 44, 0.35);
+      pointer-events: none;
+    }
     .zoom-pill {
       position: absolute; right: 10px; bottom: 10px; display: inline-flex; align-items: center; gap: 4px;
       padding: 4px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 500;
@@ -1273,7 +1365,10 @@ export function renderArtifactHtml(artifact, opts = {}) {
     .cmp-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
     .cmp-table th, .cmp-table td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--ui-border); vertical-align: middle; }
     .cmp-table th { font-size: 12px; font-weight: 600; color: var(--ui-muted-foreground); border-bottom-width: 1.5px; }
+    .cmp-table .col-compact { width: 150px; white-space: nowrap; }
     .cmp-table .rec-col { background: var(--accent-tint); }
+    .cmp-table .rec-head { color: var(--accent); }
+    .cmp-table .rec-chk { display: inline-flex; vertical-align: -2px; color: var(--accent); }
     .cmp-table tbody tr:last-child td { border-bottom: 0; }
 
     .flow-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 6px 0; }
@@ -1315,6 +1410,8 @@ export function renderArtifactHtml(artifact, opts = {}) {
 
     .bento-grid { display: grid; gap: 12px; }
     .bento-grid.cols-2 { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+    .bento-grid.cols-2x2 { grid-template-columns: repeat(2, 1fr); }
+    @media (max-width: 600px) { .bento-grid.cols-2x2 { grid-template-columns: 1fr; } }
     .bento-grid.cols-3 { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
     .bento-item { display: flex; flex-direction: column; gap: 5px; }
     .bento-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
@@ -1324,11 +1421,18 @@ export function renderArtifactHtml(artifact, opts = {}) {
     .link-card:hover { border-color: var(--accent); transform: translateY(-1px); }
     .link-card-ic { width: 34px; height: 34px; border-radius: 7px; background: var(--accent-tint); display: flex; align-items: center; justify-content: center; flex: none; }
 
-    .quote-card { display: flex; flex-direction: row; gap: 14px; align-items: flex-start; padding: 16px 18px; border-radius: 8px; background: var(--ui-surface); border: 1px solid var(--ui-border); border-left: 3px solid var(--accent); }
-    .quote-card.quote-ok { border-left-color: var(--ok); }
-    .quote-card.quote-warn { border-left-color: var(--warn); }
+    .quote-card { position: relative; display: flex; flex-direction: row; gap: 14px; align-items: flex-start; padding: 15px 18px 15px 20px; border-radius: 8px; background: var(--ui-surface); border: 1px solid var(--ui-border); }
+    .quote-card::before { content: ""; position: absolute; left: 8px; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--accent); }
+    .quote-card.quote-ok::before { background: var(--ok); }
+    .quote-card.quote-warn::before { background: var(--warn); }
+    .quote-card.quote-danger { background: var(--danger-tint); }
+    .quote-card.quote-danger::before { background: var(--danger); }
     .quote-ic { color: var(--accent); margin-top: 2px; flex: none; }
+    .quote-card.quote-warn .quote-ic { color: var(--warn); }
+    .quote-card.quote-ok .quote-ic { color: var(--ok); }
+    .quote-card.quote-danger .quote-ic { color: var(--danger); }
     .serif-quote { margin: 0; font-family: var(--serif); font-size: 17px; line-height: 1.5; color: var(--ui-foreground); }
+    .mono-quote { margin: 0; font-family: var(--mono); font-size: 13px; line-height: 1.55; color: var(--ui-foreground); word-break: break-word; }
 
     .tree-ul { list-style: none; margin: 0; padding-left: 18px; border-left: 1px solid var(--ui-border); }
     .tree-ul.root { padding-left: 0; border-left: 0; }
@@ -1398,12 +1502,24 @@ export function renderArtifactHtml(artifact, opts = {}) {
     .pick-row.checked .pick-rail { background: var(--ui-foreground); opacity: 1; }
     .pick-chk { width: 16px; height: 16px; accent-color: var(--ui-foreground); flex: none; cursor: pointer; }
     .pick-title { font-weight: 500; font-size: 14px; }
-    .pick-inspector { border-left: 3px solid var(--accent); min-height: 78px; display: flex; flex-direction: column; gap: 5px; }
+    .pick-inspector { position: relative; padding-left: 20px; min-height: 78px; display: flex; flex-direction: column; gap: 5px; }
+    .pick-inspector::before { content: ""; position: absolute; left: 8px; top: 10px; bottom: 10px; width: 3px; border-radius: 2px; background: var(--accent); }
     .pick-insp-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
     .insp-detail { font-size: 13px; color: #3e3830; padding-left: 20px; transition: opacity .16s ease; }
     .insp-detail.swap { animation: inspFade .18s cubic-bezier(.22,1,.36,1); }
     @keyframes inspFade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+    .picker-empty-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 11px 14px;
+    }
+    .rec-pick-btn {
+      font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+      padding: 5px 11px; border-radius: 6px; border: 1px solid var(--accent);
+      background: var(--accent-tint); color: var(--accent);
+    }
+    .rec-pick-btn:hover { background: var(--ui-muted); }
     .picker-out { margin-top: 6px; display: flex; flex-direction: column; gap: 8px; }
+    .picker-out[hidden], .picker-empty-bar[hidden] { display: none; }
     .picker-text {
       width: 100%; min-height: 76px; padding: 10px 12px; font: inherit; font-size: 13px; border-radius: 6px;
       background: var(--ui-background); color: var(--ui-foreground); border: 1px solid var(--ui-input);
@@ -1424,8 +1540,10 @@ export function renderArtifactHtml(artifact, opts = {}) {
       background: rgba(244, 239, 230, 0.95); backdrop-filter: blur(12px);
       border-top: 1px solid var(--ui-border);
     }
-    .pager-in { max-width: 960px; margin: 0 auto; padding: 10px 28px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-    .pager-dots { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12.5px; }
+    .pager-in { max-width: 960px; margin: 0 auto; padding: 10px 28px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 12px; }
+    #prev-btn { justify-self: start; }
+    #next-btn { justify-self: end; }
+    .pager-dots { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px; font-size: 12.5px; }
     .pager-dot { cursor: pointer; color: #998f80; transition: color .14s; }
     .pager-dot:hover { color: var(--ui-foreground); }
     .pager-dot.active { color: var(--ui-foreground); font-weight: 600; }
@@ -1436,8 +1554,10 @@ export function renderArtifactHtml(artifact, opts = {}) {
       display: none; flex-direction: column; align-items: center; justify-content: center; padding: 24px; color: #f4efe6;
     }
     #lb.open { display: flex; }
+    #lb.tall-mode { justify-content: flex-start; overflow-y: auto; }
     #lb img { max-width: 92vw; max-height: 82vh; object-fit: contain; border-radius: 4px; }
-    #lb-bar { margin-top: 12px; display: flex; align-items: center; gap: 16px; font-size: 13px; }
+    #lb.tall-mode img { max-height: none; width: min(920px, 92vw); height: auto; }
+    #lb-bar { margin-top: 12px; display: flex; align-items: center; gap: 16px; font-size: 13px; flex: none; }
     #toast {
       position: fixed; bottom: 62px; right: 24px; z-index: 70; background: var(--ui-foreground); color: var(--ui-background);
       font-size: 12.5px; padding: 8px 14px; border-radius: 7px; opacity: 0; pointer-events: none; transition: opacity .15s; box-shadow: var(--shadow-md);
@@ -1662,27 +1782,56 @@ export function renderArtifactHtml(artifact, opts = {}) {
       });
     });
 
-    // Lightbox
+    // Auto-detect tall full-page screenshots (h/w > 2.2) and show crisp top hero crop + badge!
+    function markTallImage(img) {
+      if (!img || !img.naturalWidth || !img.naturalHeight) return;
+      if (img.naturalHeight / img.naturalWidth > 2.2) {
+        img.classList.add("is-tall");
+        const host = img.closest(".img-frame, .scrub-stage, .annot-stage");
+        if (host && !host.querySelector(".tall-pill")) {
+          const pill = document.createElement("span");
+          pill.className = "tall-pill";
+          pill.textContent = "Tam boy " + img.naturalWidth + "×" + img.naturalHeight;
+          host.appendChild(pill);
+        }
+      }
+    }
+    document.querySelectorAll(".img-frame img, .scrub-img, .annot-stage img").forEach((img) => {
+      if (img.complete) markTallImage(img);
+      else img.addEventListener("load", () => markTallImage(img));
+    });
+
+    // Lightbox (auto-switches to vertical scroll mode for tall full-page screenshots!)
     const lb = document.getElementById("lb");
     const lbImg = document.getElementById("lb-img");
     const lbCap = document.getElementById("lb-cap");
+    function updateLbTallMode() {
+      const tall = lbImg.naturalWidth > 0 && (lbImg.naturalHeight / lbImg.naturalWidth) > 2.2;
+      lb.classList.toggle("tall-mode", tall);
+      if (tall) lb.scrollTop = 0;
+    }
+    lbImg.addEventListener("load", updateLbTallMode);
     function openLb(i) {
       if (!LB.length || i < 0 || i >= LB.length) return;
-      lbIdx = i; lbImg.src = LB[lbIdx].src;
+      lbIdx = i; lb.classList.remove("tall-mode"); lbImg.src = LB[lbIdx].src;
       lbCap.textContent = (lbIdx + 1) + " / " + LB.length + "  " + (LB[lbIdx].caption || "");
       lb.classList.add("open");
+      if (lbImg.complete) updateLbTallMode();
     }
-    function closeLb() { lb.classList.remove("open"); lbIdx = -1; }
+    function closeLb() { lb.classList.remove("open", "tall-mode"); lbIdx = -1; }
     document.querySelectorAll("[data-lb]").forEach((el) => el.addEventListener("click", () => openLb(Number(el.dataset.lb))));
     document.getElementById("lb-prev").addEventListener("click", () => openLb((lbIdx - 1 + LB.length) % LB.length));
     document.getElementById("lb-next").addEventListener("click", () => openLb((lbIdx + 1) % LB.length));
     document.getElementById("lb-close").addEventListener("click", closeLb);
     lb.addEventListener("click", (e) => { if (e.target === lb) closeLb(); });
 
-    // Next Actions Picker (zero layout shift + smooth Inspector preview card!)
+    // Next Actions Picker (zero layout shift + smooth Inspector preview + calm 0-select bar!)
     document.querySelectorAll(".picker-block").forEach((box) => {
       const rows = [...box.querySelectorAll(".pick-row")];
       const out = box.querySelector(".picker-text");
+      const outWrap = box.querySelector(".picker-out");
+      const emptyBar = box.querySelector(".picker-empty-bar");
+      const recBtn = box.querySelector(".rec-pick-btn");
       const cnt = box.querySelector(".pick-count");
       const inspTitle = box.querySelector(".insp-title");
       const inspDetail = box.querySelector(".insp-detail");
@@ -1706,11 +1855,22 @@ export function renderArtifactHtml(artifact, opts = {}) {
         });
         cnt.textContent = String(picked.length);
         out.value = picked.length ? picked.map((p, i) => (i + 1) + ". " + p).join("\\n") : "";
+        if (emptyBar) emptyBar.hidden = picked.length > 0;
+        if (outWrap) outWrap.hidden = picked.length === 0;
       }
       rows.forEach((r) => {
         r.addEventListener("mouseenter", () => previewRow(r));
         r.querySelector(".pick-chk").addEventListener("change", () => { rebuild(); previewRow(r); });
       });
+      if (recBtn) {
+        recBtn.addEventListener("click", () => {
+          const recs = rows.filter((r) => r.dataset.rec === "1");
+          const targets = recs.length ? recs : rows.slice(0, 1);
+          targets.forEach((r) => { r.querySelector(".pick-chk").checked = true; });
+          rebuild();
+          if (targets[0]) previewRow(targets[0]);
+        });
+      }
       box.querySelector(".picker-copy").addEventListener("click", () => {
         if (!out.value) return;
         navigator.clipboard?.writeText(out.value);

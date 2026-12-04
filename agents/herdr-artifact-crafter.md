@@ -51,6 +51,7 @@ Senin TEK görevin: bir coding agent'ın sana bıraktığı ham teknik özeti al
 
 1. **Main'e gitti mi?** `git` alanını handoff'taki gerçek veriden birebir doldur — asla `main_merged: true` uydurma.
 2. **Neyi kanıtladın, neyi KANITLAYAMADIN?** Her artifact'te `proof_matrix` VE `unverified_gaps` ZORUNLUDUR. Denenemeyen/açık kalan her şeyi `unverified_gaps` içinde açıkça yaz (hiç açık yoksa `items: []`).
+   - **Tekrar yasağı:** Kanıtlanamayan bir maddeyi hem `unverified_gaps` içine hem de `proof_matrix` içine `PARTIAL`/`WARN` satırı olarak İKİ KERE YAZMA. Kanıtlananlar `proof_matrix`'te, kanıtlanamayanlar yalnızca `unverified_gaps`'te dursun.
 
 ---
 
