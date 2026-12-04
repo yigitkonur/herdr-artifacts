@@ -5,8 +5,9 @@
 // - Every Story slide fits cleanly on ONE screen with framed museum-mat imagery and zero clutter
 
 import { div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
-import { exec } from "herdr";
+import { v_flex, h_flex, Input } from "gpui-base";
+import { exec, notify } from "herdr";
+import { composeSelectedActionsPrompt } from "./chat.js";
 import { tr } from "./i18n.js";
 
 const VALID_ICONS = new Set([
@@ -69,6 +70,303 @@ export function semanticInk(tone) {
 
 export function hairline() {
   return div().w_full().h(1).flex_none().bg(PAPER.rule);
+}
+
+// Balanced multi-row card grid: eliminates awkward 3+1 orphan wraps (4 items -> 2x2, 6 -> 3x2, etc.)
+function cardGrid(nodes, preferredCols = null, gap = 10) {
+  const list = (nodes || []).filter(Boolean);
+  const n = list.length;
+  if (n === 0) return v_flex().w_full();
+  let cols = preferredCols;
+  if (!cols) {
+    if (n <= 3) cols = n;
+    else if (n === 4) cols = 2;
+    else if (n === 5 || n === 6) cols = 3;
+    else cols = 2;
+  }
+  const rows = [];
+  for (let i = 0; i < n; i += cols) {
+    rows.push(
+      h_flex()
+        .w_full()
+        .gap(gap)
+        .items_stretch()
+        .children(list.slice(i, i + cols))
+    );
+  }
+  return v_flex().w_full().gap(gap).children(rows);
+}
+
+// Pure GPUI Sepia Markdown Renderer — guaranteed #1B1814 espresso ink on warm paper even when Herdr runs Dark Theme!
+function renderMdInlineText(rawText, keyPrefix, idx, textSize = 13) {
+  let text = String(rawText || "");
+  const links = [];
+  text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label, url) => {
+    links.push({ label: label.trim(), url: url.trim() });
+    return label.trim();
+  });
+  const bareUrls = text.match(/https?:\/\/[^\s<>)\]]+/g) || [];
+  for (const u of bareUrls) {
+    const cleanU = u.replace(/[.,;:!?]+$/, "");
+    if (!links.some((l) => l.url === cleanU)) {
+      links.push({ label: cleanU.replace(/^https?:\/\//, "").slice(0, 42), url: cleanU });
+    }
+  }
+
+  const stripInlineSyntax = (s) =>
+    s
+      .replace(/\*\*([^*]+?)\*\*/g, "$1")
+      .replace(/__([^_]+?)__/g, "$1")
+      .replace(/`([^`]+?)`/g, "$1")
+      .replace(/(^|[\s(])\*([^*\s][^*]*?)\*(?=[\s).,;:!?]|$)/g, "$1$2");
+
+  const leadMatch = text.match(/^\*\*([^*]{2,64}?)\*\*\s*([:—–-])?\s*(.*)$/);
+  let contentNode;
+  if (leadMatch) {
+    const head = stripInlineSyntax(leadMatch[1].trim());
+    const tail = stripInlineSyntax((leadMatch[3] || "").trim());
+    contentNode = v_flex()
+      .flex_1()
+      .min_w(0)
+      .gap(2)
+      .child(div().text_size(textSize).font_semibold().text_color(PAPER.ink).child(head))
+      .when(Boolean(tail), (e) => e.child(div().text_size(textSize).line_height("19px").text_color(PAPER.inkSoft).child(tail)));
+  } else {
+    contentNode = div()
+      .flex_1()
+      .min_w(0)
+      .text_size(textSize)
+      .line_height("19px")
+      .text_color(PAPER.ink)
+      .child(stripInlineSyntax(text));
+  }
+
+  if (links.length === 0) return contentNode;
+  return v_flex()
+    .flex_1()
+    .min_w(0)
+    .gap(5)
+    .child(contentNode)
+    .child(
+      h_flex()
+        .w_full()
+        .flex_wrap()
+        .gap(6)
+        .children(
+          links.slice(0, 4).map((l, lIdx) =>
+            h_flex()
+              .id(`${keyPrefix}-lnk-${idx}-${lIdx}`)
+              .px(7)
+              .py(2)
+              .gap(4)
+              .rounded(5)
+              .items_center()
+              .bg(PAPER.accentTint)
+              .cursor_pointer()
+              .hover((st) => st.bg(PAPER.hover))
+              .on_mouse_down("left", (_e, c2) => c2.stop_propagation())
+              .on_click((_e, c2) => { c2.stop_propagation(); exec("open", [l.url]).catch(() => {}); })
+              .child(div().text_size(11.5).font_medium().text_color(PAPER.accent).child(l.label))
+              .child(ic("external-link", 11, PAPER.accent))
+          )
+        )
+    );
+}
+
+export function renderSepiaMarkdown(markdown, keyPrefix = "md") {
+  const src = String(markdown || "").replace(/\r\n/g, "\n").trim();
+  if (!src) return div().text_size(13).text_color(PAPER.stone).child("(Yanıt boş)");
+
+  const lines = src.split("\n");
+  const blocks = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    if (!trimmed) { i++; continue; }
+
+    const fenceMatch = trimmed.match(/^```([\w+-]*)/);
+    if (fenceMatch) {
+      const lang = fenceMatch[1] || "";
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      const codeText = codeLines.join("\n");
+      const bIdx = blocks.length;
+      blocks.push(
+        v_flex()
+          .w_full()
+          .rounded(6)
+          .bg(PAPER.surface)
+          .border_1()
+          .border_color(PAPER.rule)
+          .overflow_hidden()
+          .child(
+            h_flex()
+              .w_full()
+              .px(10)
+              .py(4)
+              .items_center()
+              .justify_between()
+              .border_b_1()
+              .border_color(PAPER.rule)
+              .child(div().font_family(MONO).text_size(10.5).text_color(PAPER.stone).child(lang || "kod"))
+              .child(
+                h_flex()
+                  .id(`${keyPrefix}-cp-${bIdx}`)
+                  .px(5)
+                  .py(1)
+                  .gap(4)
+                  .rounded(4)
+                  .items_center()
+                  .cursor_pointer()
+                  .hover((st) => st.bg(PAPER.hover))
+                  .on_mouse_down("left", (_e, c2) => c2.stop_propagation())
+                  .on_click((_e, c2) => {
+                    c2.stop_propagation();
+                    c2.write_to_clipboard(codeText);
+                    notify({ title: "Kod kopyalandı", level: "success" });
+                  })
+                  .child(ic("copy", 11, PAPER.stone))
+                  .child(div().text_size(10.5).text_color(PAPER.stone).child("Kopyala"))
+              )
+          )
+          .child(
+            div()
+              .w_full()
+              .px(10)
+              .py(8)
+              .font_family(MONO)
+              .text_size(11.5)
+              .line_height("17px")
+              .text_color(PAPER.ink)
+              .child(codeText)
+          )
+      );
+      continue;
+    }
+
+    const hMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+    if (hMatch) {
+      const lvl = hMatch[1].length;
+      blocks.push(
+        div()
+          .w_full()
+          .pt(blocks.length > 0 ? 4 : 0)
+          .font_family(lvl <= 2 ? SERIF : SANS)
+          .text_size(lvl === 1 ? 16 : lvl === 2 ? 14.5 : 13.5)
+          .font_bold()
+          .text_color(PAPER.ink)
+          .child(hMatch[2].replace(/\*\*/g, "").trim())
+      );
+      i++;
+      continue;
+    }
+
+    if (/^[-*_]{3,}$/.test(trimmed)) {
+      blocks.push(div().py(3).child(hairline()));
+      i++;
+      continue;
+    }
+
+    if (trimmed.startsWith(">")) {
+      const qLines = [];
+      while (i < lines.length && lines[i].trim().startsWith(">")) {
+        qLines.push(lines[i].trim().replace(/^>\s?/, ""));
+        i++;
+      }
+      blocks.push(
+        h_flex()
+          .w_full()
+          .rounded(6)
+          .bg(PAPER.surface)
+          .overflow_hidden()
+          .child(div().w(3).self_stretch().flex_none().bg(PAPER.accent))
+          .child(div().flex_1().min_w(0).px(10).py(7).text_size(12.5).line_height("18px").text_color(PAPER.inkSoft).child(qLines.join("\n")))
+      );
+      continue;
+    }
+
+    const numMatch = raw.match(/^\s*(\d+)[.)]\s+(.+)$/);
+    if (numMatch) {
+      const items = [];
+      while (i < lines.length) {
+        const m = lines[i].match(/^\s*(\d+)[.)]\s+(.+)$/);
+        if (!m) break;
+        items.push({ num: m[1], text: m[2] });
+        i++;
+      }
+      const bIdx = blocks.length;
+      blocks.push(
+        v_flex()
+          .w_full()
+          .gap(6)
+          .children(
+            items.map((it, lIdx) =>
+              h_flex()
+                .w_full()
+                .gap(8)
+                .items_start()
+                .child(div().w(18).flex_none().pt(1).font_family(MONO).text_size(12).font_semibold().text_color(PAPER.accent).child(`${it.num}.`))
+                .child(renderMdInlineText(it.text, `${keyPrefix}-ol-${bIdx}`, lIdx, 13))
+            )
+          )
+      );
+      continue;
+    }
+
+    const bulMatch = raw.match(/^\s*[-*•]\s+(.+)$/);
+    if (bulMatch) {
+      const items = [];
+      while (i < lines.length) {
+        const m = lines[i].match(/^\s*[-*•]\s+(.+)$/);
+        if (!m) break;
+        items.push(m[1]);
+        i++;
+      }
+      const bIdx = blocks.length;
+      blocks.push(
+        v_flex()
+          .w_full()
+          .gap(5)
+          .children(
+            items.map((txt, lIdx) =>
+              h_flex()
+                .w_full()
+                .gap(8)
+                .items_start()
+                .child(div().mt(6).size(5).rounded(3).flex_none().bg(PAPER.accent))
+                .child(renderMdInlineText(txt, `${keyPrefix}-ul-${bIdx}`, lIdx, 13))
+            )
+          )
+      );
+      continue;
+    }
+
+    const paraLines = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !lines[i].trim().startsWith("```") &&
+      !/^#{1,3}\s+/.test(lines[i].trim()) &&
+      !lines[i].trim().startsWith(">") &&
+      !/^\s*(\d+)[.)]\s+/.test(lines[i]) &&
+      !/^\s*[-*•]\s+/.test(lines[i]) &&
+      !/^[-*_]{3,}$/.test(lines[i].trim())
+    ) {
+      paraLines.push(lines[i].trim());
+      i++;
+    }
+    const bIdx = blocks.length;
+    blocks.push(renderMdInlineText(paraLines.join(" "), `${keyPrefix}-p`, bIdx, 13));
+  }
+
+  return v_flex().w_full().gap(8).children(blocks);
 }
 
 export function textAction(label, id, onClick, opts = {}) {
@@ -899,11 +1197,8 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
     case "key_diff": {
       const cid = `${keyPrefix}-diff`;
       const expanded = view.expandedIds.has(cid);
-      let edState = view.diffEditors.get(cid);
-      if (expanded && !edState) {
-        edState = EditorState.new({ language: "diff", readonly: true, value: String(block.diff || "") });
-        view.diffEditors.set(cid, edState);
-      }
+      const diffText = String(block.diff || "");
+      const diffLines = diffText.split("\n").slice(0, 120);
       return v_flex()
         .w_full()
         .gap(6)
@@ -911,17 +1206,83 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
           h_flex()
             .id(cid)
             .w_full()
-            .py(6)
+            .px(10)
+            .py(7)
+            .rounded(6)
+            .bg(PAPER.surfaceHigh)
+            .border_1()
+            .border_color(PAPER.rule)
             .items_center()
             .justify_between()
             .cursor_pointer()
             .hover((st) => st.bg(PAPER.surface))
             .on_click((_e, c2) => { view.toggleExpand(cid); c2.notify(); })
-            .child(div().text_size(13).font_semibold().text_color(PAPER.inkSoft).child(`${block.title || s.diffTitle}${block.file ? ` (${block.file})` : ""}`))
-            .child(div().text_size(12).text_color(PAPER.stone).child(expanded ? "Gizle" : "Aç"))
+            .child(
+              h_flex()
+                .flex_1()
+                .min_w(0)
+                .gap(7)
+                .items_center()
+                .child(ic("file-code", 14, PAPER.accent))
+                .child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().text_color(PAPER.ink).child(`${block.title || s.diffTitle}${block.file ? ` (${block.file})` : ""}`))
+            )
+            .child(
+              h_flex()
+                .gap(8)
+                .items_center()
+                .child(
+                  h_flex()
+                    .id(`${cid}-copy`)
+                    .px(6)
+                    .py(2)
+                    .gap(4)
+                    .rounded(4)
+                    .items_center()
+                    .cursor_pointer()
+                    .hover((st) => st.bg(PAPER.hover))
+                    .on_mouse_down("left", (_e, c2) => c2.stop_propagation())
+                    .on_click((_e, c2) => {
+                      c2.stop_propagation();
+                      c2.write_to_clipboard(diffText);
+                      notify({ title: "Fark panoya kopyalandı", level: "success" });
+                    })
+                    .child(ic("copy", 11.5, PAPER.stone))
+                    .child(div().text_size(11.5).text_color(PAPER.stone).child("Kopyala"))
+                )
+                .child(div().text_size(12).font_medium().text_color(PAPER.accent).child(expanded ? "Gizle" : "Aç"))
+            )
         )
-        .when(expanded && Boolean(edState), (el) =>
-          el.child(div().w_full().h(190).border_1().border_color(PAPER.ruleStrong).bg(PAPER.surfaceHigh).child(Editor.new(edState).size_full()))
+        .when(expanded, (el) =>
+          el.child(
+            v_flex()
+              .id(`${cid}-scroll`)
+              .w_full()
+              .max_h(240)
+              .overflow_y_scrollbar()
+              .rounded(7)
+              .border_1()
+              .border_color(PAPER.ruleStrong)
+              .bg(PAPER.surfaceHigh)
+              .py(6)
+              .children(
+                diffLines.map((ln) => {
+                  const isAdd = ln.startsWith("+") && !ln.startsWith("+++");
+                  const isDel = ln.startsWith("-") && !ln.startsWith("---");
+                  const isHunk = ln.startsWith("@@");
+                  return div()
+                    .w_full()
+                    .px(10)
+                    .py(1)
+                    .when(isAdd, (e) => e.bg(PAPER.okTint))
+                    .when(isDel, (e) => e.bg(PAPER.dangerTint))
+                    .when(isHunk, (e) => e.bg(PAPER.accentTint))
+                    .font_family(MONO)
+                    .text_size(11.5)
+                    .text_color(isAdd ? PAPER.ok : isDel ? PAPER.danger : isHunk ? PAPER.accent : PAPER.inkSoft)
+                    .child(ln || " ");
+                })
+              )
+          )
         );
     }
 
@@ -1179,7 +1540,7 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                           .h(checked || hovered ? 18 : 6)
                           .rounded(2)
                           .flex_none()
-                          .bg(checked ? PAPER.ink : PAPER.accent)
+                          .bg(PAPER.accent)
                           .opacity(checked || hovered ? 1.0 : 0.0)
                           .transition("opacity", { duration: 150, easing: "ease-out" })
                           .spring("height", { response: 220, damping: 0.86 })
@@ -1192,8 +1553,8 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                           .justify_center()
                           .rounded(4)
                           .border_1()
-                          .border_color(checked ? PAPER.ink : hovered ? PAPER.accent : PAPER.ruleStrong)
-                          .bg(checked ? PAPER.ink : PAPER.mat)
+                          .border_color(checked ? PAPER.accent : hovered ? PAPER.accent : PAPER.ruleStrong)
+                          .bg(checked ? PAPER.accent : PAPER.mat)
                           .when(checked, (e) => e.child(ic("check", 11, PAPER.bg)))
                       )
                       .child(
@@ -1224,53 +1585,200 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
               })
             )
         )
-        // Dedicated fixed-position Editorial Detail Inspector (zero jumping, smooth fade!)
+        // Dedicated fixed-position Editorial Detail Inspector (zero jumping, crisp terracotta left bar, NO harsh black border!)
         .when(Boolean(activeItem), (el) =>
           el.child(
-            v_flex()
+            h_flex()
               .w_full()
-              .min_h(76)
-              .px(14)
-              .py(12)
+              .min_h(72)
               .rounded(8)
               .bg(PAPER.surfaceHigh)
               .border_1()
-              .border_color(activeIsChecked ? PAPER.accent : PAPER.ruleStrong)
-              .border_l_2()
-              .border_color(activeIsChecked ? PAPER.ink : PAPER.accent)
-              .gap(5)
+              .border_color(PAPER.ruleStrong)
+              .overflow_hidden()
+              .child(div().w(3).self_stretch().flex_none().bg(activeIsChecked ? PAPER.ok : PAPER.accent))
               .child(
-                h_flex()
-                  .w_full()
-                  .gap(7)
-                  .items_center()
-                  .justify_between()
+                v_flex()
+                  .flex_1()
+                  .min_w(0)
+                  .px(13)
+                  .py(11)
+                  .gap(4)
                   .child(
                     h_flex()
-                      .flex_1()
-                      .min_w(0)
-                      .gap(6)
+                      .w_full()
+                      .gap(7)
                       .items_center()
-                      .child(ic(activeIsChecked ? "circle-check" : "sparkles", 13.5, activeIsChecked ? PAPER.ok : PAPER.accent))
-                      .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_semibold().text_color(PAPER.ink).child(String(activeItem.title || "")))
+                      .justify_between()
+                      .child(
+                        h_flex()
+                          .flex_1()
+                          .min_w(0)
+                          .gap(6)
+                          .items_center()
+                          .child(ic(activeIsChecked ? "circle-check" : "sparkles", 13.5, activeIsChecked ? PAPER.ok : PAPER.accent))
+                          .child(div().flex_1().min_w(0).truncate().text_size(12.5).font_semibold().text_color(PAPER.ink).child(String(activeItem.title || "")))
+                      )
+                      .child(
+                        div()
+                          .flex_none()
+                          .text_size(11)
+                          .text_color(activeIsChecked ? PAPER.ok : PAPER.faint)
+                          .child(activeIsChecked ? "Seçili · aşağıda hazır" : "Tıkla: seç")
+                      )
                   )
                   .child(
                     div()
-                      .flex_none()
-                      .text_size(11)
-                      .text_color(activeIsChecked ? PAPER.ok : PAPER.faint)
-                      .child(activeIsChecked ? "Seçili · Gönder'e bas" : "Tıkla: seç")
+                      .pl(20)
+                      .text_size(12.5)
+                      .line_height("18px")
+                      .text_color(PAPER.inkSoft)
+                      .child(String(activeItem.detail || activeItem.prompt || "Seçtiğinde aşağıdaki talimat kutusu otomatik hazırlanır."))
                   )
               )
-              .child(
-                div()
-                  .pl(20)
-                  .text_size(12.5)
-                  .text_color(PAPER.inkSoft)
-                  .child(String(activeItem.detail || activeItem.prompt || "Seçip alttaki Gönder butonuyla doğrudan soldaki oturuma yollayabilirsin."))
-              )
           )
-        );
+        )
+        // Embedded Live Prompt Composer — see exact composed prompt & send directly to left terminal from this slide!
+        .child((() => {
+          const extraNote = view.nextNoteInput ? view.nextNoteInput.value() : "";
+          const composed = composeSelectedActionsPrompt(view.artifact, view.selectedActions, extraNote, view.lang);
+          const hasContent = Boolean(composed.trim());
+          return v_flex()
+            .w_full()
+            .p(12)
+            .rounded(8)
+            .bg(PAPER.surfaceHigh)
+            .border_1()
+            .border_color(hasContent ? PAPER.accent : PAPER.rule)
+            .gap(9)
+            .child(
+              h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(8)
+                .child(
+                  h_flex()
+                    .gap(6)
+                    .items_center()
+                    .child(ic("terminal", 13.5, hasContent ? PAPER.accent : PAPER.stone))
+                    .child(div().text_size(12).font_semibold().text_color(hasContent ? PAPER.ink : PAPER.stone).child(s.nextComposerTitle))
+                )
+                .when(hasContent, (e) =>
+                  e.child(
+                    div()
+                      .id(`${keyPrefix}-clear-sel`)
+                      .px(6)
+                      .py(2)
+                      .rounded(4)
+                      .cursor_pointer()
+                      .text_size(11.5)
+                      .text_color(PAPER.stone)
+                      .hover((st) => st.bg(PAPER.surface).text_color(PAPER.ink))
+                      .on_mouse_down("left", (_ev, c2) => c2.stop_propagation())
+                      .on_click((_ev, c2) => {
+                        c2.stop_propagation();
+                        view.selectedActions.clear();
+                        if (view.nextNoteInput) view.nextNoteInput.set_value("");
+                        c2.notify();
+                      })
+                      .child("Temizle")
+                  )
+                )
+            )
+            .child(
+              hasContent
+                ? div()
+                    .w_full()
+                    .px(11)
+                    .py(9)
+                    .rounded(6)
+                    .bg(PAPER.bg)
+                    .border_1()
+                    .border_color(PAPER.rule)
+                    .text_size(12.5)
+                    .line_height("18px")
+                    .text_color(PAPER.ink)
+                    .child(composed)
+                : div()
+                    .w_full()
+                    .px(10)
+                    .py(8)
+                    .rounded(6)
+                    .bg(PAPER.bg)
+                    .text_size(12)
+                    .text_color(PAPER.faint)
+                    .child(s.nextComposerEmpty)
+            )
+            .child(
+              h_flex()
+                .w_full()
+                .gap(7)
+                .items_center()
+                .when(Boolean(view.nextNoteInput), (e) =>
+                  e.child(
+                    Input.new(view.nextNoteInput)
+                      .flex_1()
+                      .min_w(120)
+                      .h(30)
+                      .px(9)
+                      .rounded(6)
+                      .border_1()
+                      .border_color(PAPER.ruleStrong)
+                      .bg(PAPER.bg)
+                      .text_size(12)
+                      .text_color(PAPER.ink)
+                  )
+                )
+                .child(
+                  h_flex()
+                    .id(`${keyPrefix}-copy-prompt`)
+                    .h(30)
+                    .px(9)
+                    .gap(5)
+                    .flex_none()
+                    .rounded(6)
+                    .items_center()
+                    .border_1()
+                    .border_color(PAPER.rule)
+                    .bg(PAPER.bg)
+                    .cursor_pointer()
+                    .opacity(hasContent ? 1.0 : 0.45)
+                    .hover((st) => st.bg(PAPER.surface))
+                    .on_mouse_down("left", (_ev, c2) => c2.stop_propagation())
+                    .on_click((_ev, c2) => {
+                      c2.stop_propagation();
+                      if (!hasContent) return;
+                      c2.write_to_clipboard(composed);
+                      notify({ title: s.copiedToast, body: composed.slice(0, 80), level: "success" });
+                    })
+                    .child(ic("copy", 12.5, PAPER.stone))
+                    .child(div().text_size(12).font_medium().text_color(PAPER.inkSoft).child(s.copyBtn))
+                )
+                .child(
+                  h_flex()
+                    .id(`${keyPrefix}-send-term`)
+                    .h(30)
+                    .px(12)
+                    .gap(5)
+                    .flex_none()
+                    .rounded(6)
+                    .items_center()
+                    .cursor_pointer()
+                    .bg(hasContent ? PAPER.ink : PAPER.ruleStrong)
+                    .opacity(hasContent ? 1.0 : 0.55)
+                    .hover((st) => st.bg(hasContent ? "#332E27" : PAPER.ruleStrong))
+                    .on_mouse_down("left", (_ev, c2) => c2.stop_propagation())
+                    .on_click((_ev, c2) => {
+                      c2.stop_propagation();
+                      if (!hasContent) return;
+                      c2.spawn(async (acx) => view.sendNextActionsToTerminal(acx));
+                    })
+                    .child(ic("send", 12, PAPER.bg))
+                    .child(div().text_size(12).font_medium().text_color(PAPER.bg).child(s.sendBtn))
+                )
+            );
+        })());
     }
 
     case "artifact_notes":
@@ -1416,17 +1924,14 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
       return surfaceCard()
         .child(slideHeading(block.title || "Ortam ve makine durumu", null, "server"))
         .child(
-          h_flex()
-            .w_full()
-            .flex_wrap()
-            .gap(10)
-            .children(envs.map((env) => {
+          cardGrid(
+            envs.map((env) => {
               const st = normStatus(env.status);
               const col = semanticInk(st);
               const icName = st === "PASS" ? "circle-check" : st === "FAIL" ? "x-circle" : st === "WARN" ? "alert-triangle" : "clock";
               return v_flex()
                 .flex_1()
-                .min_w(165)
+                .min_w(0)
                 .p(10)
                 .rounded(7)
                 .bg(PAPER.bg)
@@ -1442,7 +1947,9 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                 )
                 .when(Boolean(env.version), (e) => e.child(div().font_family(MONO).text_size(11).text_color(PAPER.stone).child(String(env.version))))
                 .when(Boolean(env.detail), (e) => e.child(div().text_size(12).text_color(PAPER.inkSoft).child(String(env.detail))));
-            }))
+            }),
+            envs.length === 4 ? 2 : null
+          )
         );
     }
 
@@ -1461,16 +1968,13 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
             ))
         )
         .child(
-          h_flex()
-            .w_full()
-            .flex_wrap()
-            .gap(8)
-            .children(phases.map((p, idx) => {
+          cardGrid(
+            phases.map((p, idx) => {
               const col = p.status === "done" ? PAPER.ok : p.status === "active" ? PAPER.accent : PAPER.stone;
               const icName = p.status === "done" ? "circle-check" : p.status === "active" ? "zap" : "clock";
               return v_flex()
                 .flex_1()
-                .min_w(130)
+                .min_w(0)
                 .p(8)
                 .rounded(6)
                 .bg(PAPER.bg)
@@ -1479,19 +1983,20 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                 .gap(2)
                 .child(h_flex().gap(5).items_center().child(ic(icName, 13, col)).child(div().text_size(12).font_semibold().text_color(col).child(`${idx + 1}. ${p.label || ""}`)))
                 .when(Boolean(p.note), (e) => e.child(div().text_size(11.5).text_color(PAPER.stone).child(String(p.note))));
-            }))
+            }),
+            phases.length === 4 ? 2 : null,
+            8
+          )
         );
     }
 
-    case "impact_strip":
-      return h_flex()
-        .w_full()
-        .flex_wrap()
-        .gap(10)
-        .children((block.items || []).map((it) =>
+    case "impact_strip": {
+      const items = block.items || [];
+      return cardGrid(
+        items.map((it) =>
           v_flex()
             .flex_1()
-            .min_w(150)
+            .min_w(0)
             .p(12)
             .rounded(8)
             .bg(PAPER.surfaceHigh)
@@ -1500,25 +2005,27 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
             .gap(4)
             .child(h_flex().gap(6).items_center().child(ic(it.icon || "sparkles", 14, semanticInk(it.tone || "accent"))).child(div().text_size(11.5).font_semibold().text_color(PAPER.stone).child(String(it.label || ""))))
             .child(div().font_family(SERIF).text_size(17).font_bold().text_color(it.tone ? semanticInk(it.tone) : PAPER.ink).child(String(it.verdict || "")))
-            .when(Boolean(it.detail), (e) => e.child(div().text_size(12).text_color(PAPER.inkSoft).child(String(it.detail))))
-        ));
+            .when(Boolean(it.detail), (e) => e.child(div().text_size(12).line_height("17px").text_color(PAPER.inkSoft).child(String(it.detail))))
+        ),
+        items.length === 4 ? 2 : null
+      );
+    }
 
-    case "bento_cards":
+    case "bento_cards": {
+      const items = block.items || [];
+      const cols = items.length === 4 ? 2 : (block.columns === 3 && items.length >= 3 ? 3 : 2);
       return v_flex()
         .w_full()
         .gap(10)
         .when(Boolean(block.title), (e) => e.child(slideHeading(block.title, null, "layers")))
         .child(
-          h_flex()
-            .w_full()
-            .flex_wrap()
-            .gap(10)
-            .children((block.items || []).map((it) => {
+          cardGrid(
+            items.map((it) => {
               const col = it.tone ? semanticInk(it.tone) : PAPER.accent;
               return v_flex()
                 .flex_1()
-                .min_w(block.columns === 3 ? 160 : 200)
-                .p(13)
+                .min_w(0)
+                .p(12)
                 .rounded(8)
                 .bg(PAPER.surfaceHigh)
                 .border_1()
@@ -1531,30 +2038,31 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                     .child(h_flex().gap(5).items_center().child(ic(it.icon || "sparkles", 14, col)).when(Boolean(it.eyebrow), (e) => e.child(div().text_size(11.5).text_color(PAPER.stone).child(String(it.eyebrow)))))
                     .when(Boolean(it.tag), (e) => e.child(div().px(6).py(1).rounded(8).bg(PAPER.accentTint).text_size(11).font_semibold().text_color(col).child(String(it.tag))))
                 )
-                .child(div().text_size(14).font_semibold().text_color(PAPER.ink).child(String(it.title || "")))
-                .when(it.value != null, (e) => e.child(div().font_family(SERIF).text_size(22).font_bold().text_color(it.tone ? col : PAPER.ink).child(String(it.value))))
-                .when(Boolean(it.body), (e) => e.child(div().text_size(12.5).text_color(PAPER.inkSoft).child(String(it.body))))
+                .child(div().text_size(13.5).font_semibold().text_color(PAPER.ink).child(String(it.title || "")))
+                .when(it.value != null, (e) => e.child(div().font_family(SERIF).text_size(21).font_bold().text_color(it.tone ? col : PAPER.ink).child(String(it.value))))
+                .when(Boolean(it.body), (e) => e.child(div().text_size(12.5).line_height("17px").text_color(PAPER.inkSoft).child(String(it.body))))
                 .when(typeof it.meter_pct === "number", (e) =>
                   e.child(div().mt(3).w_full().h(6).rounded(3).bg(PAPER.surface).child(div().h(6).rounded(3).w(`${Math.max(0, Math.min(100, it.meter_pct))}%`).bg(col)))
                 );
-            }))
+            }),
+            cols
+          )
         );
+    }
 
-    case "link_cards":
+    case "link_cards": {
+      const items = block.items || [];
       return v_flex()
         .w_full()
         .gap(8)
         .when(Boolean(block.title), (e) => e.child(slideHeading(block.title, null, "external-link")))
         .child(
-          h_flex()
-            .w_full()
-            .flex_wrap()
-            .gap(10)
-            .children((block.items || []).map((l, idx) =>
+          cardGrid(
+            items.map((l, idx) =>
               h_flex()
                 .id(`${keyPrefix}-lc-${idx}`)
                 .flex_1()
-                .min_w(200)
+                .min_w(0)
                 .p(11)
                 .rounded(8)
                 .bg(PAPER.surfaceHigh)
@@ -1575,31 +2083,41 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                     .child(div().truncate().text_size(11.5).text_color(PAPER.stone).child(String(l.desc || l.host || String(l.url || "").replace(/^https?:\/\//, ""))))
                 )
                 .child(ic("external-link", 13, PAPER.stone))
-            ))
+            ),
+            items.length === 1 ? 1 : 2
+          )
         );
+    }
 
-    case "callout_quote":
+    case "callout_quote": {
+      const toneCol = block.tone ? semanticInk(block.tone) : PAPER.accent;
       return h_flex()
         .w_full()
-        .p(14)
         .rounded(8)
         .bg(PAPER.surfaceHigh)
         .border_1()
         .border_color(PAPER.rule)
-        .border_l_2()
-        .border_color(block.tone ? semanticInk(block.tone) : PAPER.accent)
-        .gap(12)
-        .items_start()
-        .child(div().mt(2).child(ic(block.icon || "quote", 17, block.tone ? semanticInk(block.tone) : PAPER.accent)))
+        .overflow_hidden()
+        .child(div().w(3).self_stretch().flex_none().bg(toneCol))
         .child(
-          v_flex()
+          h_flex()
             .flex_1()
             .min_w(0)
-            .gap(4)
-            .when(Boolean(block.label), (e) => e.child(div().text_size(11.5).font_semibold().text_color(PAPER.stone).child(String(block.label))))
-            .child(div().font_family(SERIF).text_size(16).text_color(PAPER.ink).child(String(block.quote || "")))
-            .when(Boolean(block.author), (e) => e.child(div().text_size(12).text_color(PAPER.stone).child(`— ${block.author}`)))
+            .p(13)
+            .gap(12)
+            .items_start()
+            .child(div().mt(2).child(ic(block.icon || "quote", 17, toneCol)))
+            .child(
+              v_flex()
+                .flex_1()
+                .min_w(0)
+                .gap(4)
+                .when(Boolean(block.label), (e) => e.child(div().text_size(11.5).font_semibold().text_color(toneCol).child(String(block.label))))
+                .child(div().font_family(SERIF).text_size(15.5).line_height("22px").text_color(PAPER.ink).child(String(block.quote || "")))
+                .when(Boolean(block.author), (e) => e.child(div().text_size(12).text_color(PAPER.stone).child(`— ${block.author}`)))
+            )
         );
+    }
 
     case "tree_map": {
       const renderNodes = (nodes, depth = 0) => (nodes || []).flatMap((n) => {

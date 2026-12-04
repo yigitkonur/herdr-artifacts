@@ -4,7 +4,7 @@
 // their own dedicated full-pane Story slides so nothing is ever clipped below the fold.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, Input, InputState, TextView } from "gpui-base";
+import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import {
   appHome, checking, closeOverlay, exec, focused, home, notify, openOverlay,
   panes, props, readTextFile, run, setShared, shared, spaces, terminals, window, writeTextFile
@@ -17,7 +17,7 @@ function enqueueArtifactAction(action) {
   const seq = Math.max(Date.now(), lastSeq + 1);
   setShared("artifacts.actionQueue", [...list, { ...action, seq }]);
 }
-import { hairline, ic, PAPER, renderBlock, renderQuietGitLine, SANS, semanticInk, SERIF, textAction } from "./components.js";
+import { hairline, ic, PAPER, renderBlock, renderQuietGitLine, renderSepiaMarkdown, SANS, semanticInk, SERIF, textAction } from "./components.js";
 import { askArtifactNative, composeSelectedActionsPrompt, sendToTerminal } from "./chat.js";
 import { formatAge, tr } from "./i18n.js";
 
@@ -181,22 +181,20 @@ export default class ArtifactPane extends View {
     this.baMode = {};
     this.baFlip = {};
     this.expandedIds = new Set();
-    this.diffEditors = new Map();
     this.selectedActions = new Set();
     this.hoveredAction = null;
     this.sharing = false;
     this.shareMenuOpen = false;
     this.shareUrl = null;
+    this.pinnedManualVersion = false;
 
-    this.chatMode = "send";
-    this.powerMode = false;
     this.chatOpen = false;
     this.chatBusy = false;
     this.chatMessages = [];
     this.editingProposalId = null;
     this.lastReloadSeq = 0;
 
-    this.inputState = InputState.new({ placeholder: tr("tr").sendPlaceholder });
+    this.inputState = InputState.new({ placeholder: tr("tr").askPlaceholder });
     this.inputState.on("submit", (_e, c2) => {
       c2.spawn(async (acx) => this.handlePrimarySubmit(acx));
     });
@@ -204,11 +202,25 @@ export default class ArtifactPane extends View {
     this.inputState.on("focus", () => { this.inputFocused = true; });
     this.inputState.on("blur", () => { this.inputFocused = false; });
 
+    this.nextNoteInput = InputState.new({ placeholder: tr("tr").nextNotePlaceholder });
+    this.nextNoteInput.on("change", (_e, c2) => { c2.notify(); });
+    this.nextNoteInput.on("submit", (_e, c2) => {
+      c2.spawn(async (acx) => this.sendNextActionsToTerminal(acx));
+    });
+    this.nextNoteInput.on("focus", () => { this.inputFocused = true; });
+    this.nextNoteInput.on("blur", () => { this.inputFocused = false; });
+
     this.reviseInput = InputState.new({ placeholder: "Taslağı düzenle veya yeniden yazım notu ver…" });
 
     if (!checking()) {
       cx.spawn(async (acx) => {
-        await this.loadManifest(this.manifestPath, acx);
+        const latest = this.findLatestForSelf();
+        const bootManifest = latest?.manifest || this.manifestPath;
+        if (latest) {
+          this.on = latest.on ?? this.on;
+          if (latest.terminal) this.terminalAddr = latest.terminal;
+        }
+        await this.loadManifest(bootManifest, acx);
       });
       cx.timer.every(250, (acx) => {
         if (window()?.visible !== false) this.checkReload(acx);
@@ -216,12 +228,22 @@ export default class ArtifactPane extends View {
     }
   }
 
+  findLatestForSelf() {
+    const { myPane, termPane } = this.findOwnTabAndPane();
+    const myTab = myPane?.tab || this.tabProp || null;
+    const termAddr = this.terminalAddr || termPane?.terminal || null;
+    const byTerm = shared("artifacts.latestByTerminal") ?? {};
+    const byTab = shared("artifacts.latestByTab") ?? {};
+    return (termAddr && byTerm[termAddr]) || (myTab && byTab[myTab]) || null;
+  }
+
   checkReload(cx) {
     const rel = shared("artifacts.reload");
     if (rel?.seq && rel.seq > this.lastReloadSeq) {
-      const myTab = this.findOwnTabAndPane().myPane?.tab;
+      const myTab = this.findOwnTabAndPane().myPane?.tab || this.tabProp;
       if (myTab && rel.tab === myTab && rel.manifest && rel.manifest !== this.manifestPath) {
         this.lastReloadSeq = rel.seq;
+        this.pinnedManualVersion = false;
         this.on = rel.on || null;
         if (rel.terminal) this.terminalAddr = rel.terminal;
         cx.spawn(async (acx) => {
@@ -230,19 +252,15 @@ export default class ArtifactPane extends View {
         return;
       }
     }
-    // Auto-recover if opened without explicit manifest prop: pick latest artifact for our tab
-    if (!this.manifestPath && !this.loading) {
-      const myTab = this.findOwnTabAndPane().myPane?.tab;
-      const hub = shared("artifacts");
-      if (myTab && hub?.order) {
-        const match = hub.order.map((id) => hub.byId?.[id]).find((e) => e && e.tab === myTab && e.manifest);
-        if (match) {
-          this.on = match.machine || null;
-          if (match.terminal) this.terminalAddr = match.terminal;
-          cx.spawn(async (acx) => {
-            await this.loadManifest(match.manifest, acx);
-          });
-        }
+    // Auto-upgrade to the newest revision for our tab/terminal unless the user explicitly picked an older version
+    if (!this.pinnedManualVersion && !this.loading) {
+      const latest = this.findLatestForSelf();
+      if (latest?.manifest && latest.manifest !== this.manifestPath) {
+        this.on = latest.on ?? null;
+        if (latest.terminal) this.terminalAddr = latest.terminal;
+        cx.spawn(async (acx) => {
+          await this.loadManifest(latest.manifest, acx);
+        });
       }
     }
   }
@@ -285,9 +303,9 @@ export default class ArtifactPane extends View {
     this.baMode = {};
     this.baFlip = {};
     this.expandedIds.clear();
-    this.diffEditors.clear();
     this.selectedActions.clear();
     this.hoveredAction = null;
+    if (this.nextNoteInput) this.nextNoteInput.set_value("");
     this.mediaMap.clear();
     cx.notify();
 
@@ -373,17 +391,23 @@ export default class ArtifactPane extends View {
   }
 
   syncInputPlaceholder() {
-    const curVal = this.inputState.value();
     const s = tr(this.lang);
-    const ph = this.chatMode === "send"
-      ? s.sendPlaceholder
-      : (this.powerMode ? s.powerPlaceholder : s.askPlaceholder);
-    this.inputState = InputState.new({ placeholder: ph, value: curVal });
+    const curVal = this.inputState.value();
+    this.inputState = InputState.new({ placeholder: s.askPlaceholder, value: curVal });
     this.inputState.on("submit", (_e, c2) => {
       c2.spawn(async (acx) => this.handlePrimarySubmit(acx));
     });
     this.inputState.on("focus", () => { this.inputFocused = true; });
     this.inputState.on("blur", () => { this.inputFocused = false; });
+
+    const noteVal = this.nextNoteInput ? this.nextNoteInput.value() : "";
+    this.nextNoteInput = InputState.new({ placeholder: s.nextNotePlaceholder, value: noteVal });
+    this.nextNoteInput.on("change", (_e, c2) => { c2.notify(); });
+    this.nextNoteInput.on("submit", (_e, c2) => {
+      c2.spawn(async (acx) => this.sendNextActionsToTerminal(acx));
+    });
+    this.nextNoteInput.on("focus", () => { this.inputFocused = true; });
+    this.nextNoteInput.on("blur", () => { this.inputFocused = false; });
   }
 
   isStale() {
@@ -420,30 +444,30 @@ export default class ArtifactPane extends View {
     return this.findOwnTabAndPane().termPane?.terminal || null;
   }
 
-  async handlePrimarySubmit(cx) {
+  async sendNextActionsToTerminal(cx) {
     const s = tr(this.lang);
-    if (this.chatMode === "send") {
-      const msg = composeSelectedActionsPrompt(this.artifact, this.selectedActions, this.inputState.value(), this.lang);
-      if (!msg.trim()) return;
-      const target = this.resolveTargetTerminal();
-      if (!target) {
-        cx.write_to_clipboard(msg);
-        notify({ title: s.noTerminalToast, level: "warning" });
-        return;
-      }
-      const res = await sendToTerminal(target, msg);
-      if (res.ok) {
-        this.selectedActions.clear();
-        this.inputState.set_value("");
-        notify({ title: s.sentToast, body: msg.slice(0, 90), level: "success" });
-      } else {
-        cx.write_to_clipboard(msg);
-        notify({ title: "Gönderilemedi, panoya kopyalandı", body: res.error, level: "error" });
-      }
-      cx.notify();
+    const extra = this.nextNoteInput ? this.nextNoteInput.value() : "";
+    const msg = composeSelectedActionsPrompt(this.artifact, this.selectedActions, extra, this.lang);
+    if (!msg.trim()) return;
+    const target = this.resolveTargetTerminal();
+    if (!target) {
+      cx.write_to_clipboard(msg);
+      notify({ title: s.noTerminalToast, level: "warning" });
       return;
     }
+    const res = await sendToTerminal(target, msg);
+    if (res.ok) {
+      this.selectedActions.clear();
+      if (this.nextNoteInput) this.nextNoteInput.set_value("");
+      notify({ title: s.sentToast, body: msg.slice(0, 90), level: "success" });
+    } else {
+      cx.write_to_clipboard(msg);
+      notify({ title: "Gönderilemedi, panoya kopyalandı", body: res.error, level: "error" });
+    }
+    cx.notify();
+  }
 
+  async handlePrimarySubmit(cx) {
     const q = this.inputState.value().trim();
     if (!q || this.chatBusy) return;
     this.inputState.set_value("");
@@ -467,7 +491,6 @@ export default class ArtifactPane extends View {
       cwd: this.artifact?.cwd || null,
       history: historySnapshot,
       question,
-      powerMode: this.powerMode,
       lang: this.lang
     });
 
@@ -737,19 +760,24 @@ export default class ArtifactPane extends View {
 
   renderChatDrawer(cx) {
     const s = tr(this.lang);
+    const msgCount = this.chatMessages.length;
     return v_flex()
       .w_full()
-      .max_h(320)
+      .max_h(280)
       .flex_none()
       .border_t_1()
       .border_color(PAPER.ruleStrong)
       .bg(PAPER.surfaceHigh)
       .child(
         h_flex()
-          .px(18)
+          .id("chat-hdr-bar")
+          .px(16)
           .py(7)
           .items_center()
           .justify_between()
+          .cursor_pointer()
+          .hover((st) => st.bg(PAPER.surface))
+          .on_click((_e, c2) => { this.chatOpen = !this.chatOpen; c2.notify(); })
           .border_b_1()
           .border_color(PAPER.rule)
           .child(
@@ -758,13 +786,13 @@ export default class ArtifactPane extends View {
               .items_center()
               .when(this.chatBusy, (e) => e.child(svg("mods/workspace-chrome/spinner.svg").id("chat-hdr-spin").size(12).flex_none().text_color(PAPER.accent).spin(850)))
               .when(!this.chatBusy, (e) => e.child(ic("message-circle", 13, PAPER.accent)))
-              .child(div().text_size(12).font_semibold().text_color(PAPER.ink).child("Artifact sohbeti"))
+              .child(div().text_size(12).font_semibold().text_color(PAPER.ink).child(msgCount > 0 ? `Artifact sohbeti (${msgCount})` : "Artifact sohbeti"))
           )
           .child(
             h_flex()
               .gap(6)
-              .child(textAction(s.clearChat, "chat-clear", (_e, c2) => { this._chatSeq++; this.chatBusy = false; this.chatMessages = []; this.chatOpen = false; c2.notify(); }))
-              .child(textAction(this.chatOpen ? "Gizle" : "Göster", "chat-fold", (_e, c2) => { this.chatOpen = !this.chatOpen; c2.notify(); }))
+              .child(textAction(s.clearChat, "chat-clear", (_e, c2) => { c2.stop_propagation(); this._chatSeq++; this.chatBusy = false; this.chatMessages = []; this.chatOpen = false; c2.notify(); }))
+              .child(textAction(this.chatOpen ? "Gizle" : "Göster", "chat-fold", (_e, c2) => { c2.stop_propagation(); this.chatOpen = !this.chatOpen; c2.notify(); }))
           )
       )
       .when(this.chatOpen, (el) =>
@@ -774,102 +802,123 @@ export default class ArtifactPane extends View {
             .flex_1()
             .min_h(0)
             .overflow_y_scrollbar()
-            .px(18)
+            .px(16)
             .py(10)
             .gap(10)
             .children(
               this.chatMessages.map((m) =>
-                v_flex()
+                h_flex()
                   .w_full()
-                  .pl(12)
-                  .pr(8)
-                  .py(7)
-                  .rounded(6)
+                  .rounded(7)
                   .bg(m.role === "user" ? PAPER.surface : PAPER.bg)
-                  .border_l_2()
-                  .border_color(m.role === "user" ? PAPER.ink : PAPER.accent)
-                  .gap(5)
+                  .border_1()
+                  .border_color(PAPER.rule)
+                  .overflow_hidden()
+                  .child(div().w(3).self_stretch().flex_none().bg(m.role === "user" ? PAPER.stone : PAPER.accent))
                   .child(
-                    h_flex()
-                      .gap(6)
-                      .items_center()
-                      .child(div().text_size(11).font_semibold().text_color(m.role === "user" ? PAPER.stone : PAPER.accent).child(m.role === "user" ? "Sen" : "Asistan"))
-                  )
-                  .child(
-                    m.role === "assistant"
-                      ? div()
-                          .w_full()
-                          .text_size(13)
-                          .text_color(PAPER.ink)
-                          .child(
-                            TextView.markdown(`chat-md-${m.id}`, String(m.text || ""))
-                              .selectable(true)
-                              .raw_html(false)
-                              .on_link_click((url) => { if (url) exec("open", [url]).catch(() => {}); })
-                          )
-                      : div().w_full().text_size(13).text_color(PAPER.ink).child(String(m.text || ""))
-                  )
-                  .when(Boolean(m.proposal), (e2) => {
-                    const pr = m.proposal;
-                    const editing = this.editingProposalId === m.id;
-                    return v_flex()
-                      .mt(6)
-                      .p(11)
-                      .bg(PAPER.surface)
-                      .border_1()
-                      .border_color(PAPER.accent)
-                      .gap(7)
+                    v_flex()
+                      .flex_1()
+                      .min_w(0)
+                      .px(11)
+                      .py(8)
+                      .gap(5)
                       .child(
                         h_flex()
+                          .w_full()
                           .justify_between()
                           .items_center()
-                          .child(div().text_size(12).font_semibold().text_color(PAPER.accent).child(s.powerDraftTitle))
-                          .when(pr.status === "sent", (e3) => e3.child(div().text_size(11.5).font_semibold().text_color(PAPER.ok).child(s.sentBadge)))
-                          .when(pr.status === "cancelled", (e3) => e3.child(div().text_size(11.5).text_color(PAPER.stone).child(s.cancelledBadge)))
-                      )
-                      .when(!editing, (e3) => e3.child(div().p(9).bg(PAPER.surfaceHigh).border_1().border_color(PAPER.rule).text_size(12.5).text_color(PAPER.ink).child(pr.text)))
-                      .when(editing, (e3) =>
-                        e3.child(
-                          Input.new(this.reviseInput)
-                            .w_full()
-                            .h(30)
-                            .px(8)
-                            .border_1()
-                            .border_color(PAPER.accent)
-                            .bg(PAPER.surfaceHigh)
-                            .text_size(12.5)
-                            .text_color(PAPER.ink)
-                        )
-                      )
-                      .when(pr.status === "pending", (e3) =>
-                        e3.child(
-                          h_flex()
-                            .gap(8)
-                            .child(textAction(s.approveSend, `prop-ok-${m.id}`, (_ev, c2) => { c2.spawn(async (acx) => this.approveProposal(m, acx)); }, { primary: true }))
-                            .when(!editing, (e4) =>
-                              e4.child(textAction(s.reviseEdit, `prop-ed-${m.id}`, (_ev, c2) => {
-                                this.editingProposalId = m.id;
-                                this.reviseInput.set_value(pr.text);
-                                this.reviseInput.focus();
-                                c2.notify();
-                              }, { active: true }))
+                          .child(div().text_size(11).font_semibold().text_color(m.role === "user" ? PAPER.stone : PAPER.accent).child(m.role === "user" ? "Sen" : "Asistan"))
+                          .when(m.role === "assistant", (e2) =>
+                            e2.child(
+                              h_flex()
+                                .id(`chat-cp-${m.id}`)
+                                .px(5)
+                                .py(1)
+                                .gap(4)
+                                .rounded(4)
+                                .items_center()
+                                .cursor_pointer()
+                                .hover((st) => st.bg(PAPER.surface))
+                                .on_mouse_down("left", (_ev, c2) => c2.stop_propagation())
+                                .on_click((_ev, c2) => {
+                                  c2.stop_propagation();
+                                  c2.write_to_clipboard(String(m.text || ""));
+                                  notify({ title: s.copiedToast, level: "success" });
+                                })
+                                .child(ic("copy", 11, PAPER.stone))
+                                .child(div().text_size(10.5).text_color(PAPER.stone).child(s.copyBtn))
                             )
-                            .when(editing, (e4) =>
-                              e4.child(textAction(s.reviseWithAi, `prop-ai-${m.id}`, (_ev, c2) => {
-                                const note = this.reviseInput.value().trim();
-                                this.editingProposalId = null;
-                                if (note) c2.spawn(async (acx) => this.runAskTurn(`Önceki taslağı şu şekilde revize et: ${note}`, acx));
-                                else c2.notify();
-                              }, { active: true }))
+                          )
+                      )
+                      .child(
+                        m.role === "assistant"
+                          ? renderSepiaMarkdown(m.text, `chat-md-${m.id}`)
+                          : div().w_full().text_size(13).line_height("19px").text_color(PAPER.ink).child(String(m.text || ""))
+                      )
+                      .when(Boolean(m.proposal), (e2) => {
+                        const pr = m.proposal;
+                        const editing = this.editingProposalId === m.id;
+                        return v_flex()
+                          .mt(4)
+                          .p(11)
+                          .rounded(6)
+                          .bg(PAPER.surface)
+                          .border_1()
+                          .border_color(PAPER.accent)
+                          .gap(7)
+                          .child(
+                            h_flex()
+                              .justify_between()
+                              .items_center()
+                              .child(div().text_size(12).font_semibold().text_color(PAPER.accent).child(s.powerDraftTitle))
+                              .when(pr.status === "sent", (e3) => e3.child(div().text_size(11.5).font_semibold().text_color(PAPER.ok).child(s.sentBadge)))
+                              .when(pr.status === "cancelled", (e3) => e3.child(div().text_size(11.5).text_color(PAPER.stone).child(s.cancelledBadge)))
+                          )
+                          .when(!editing, (e3) => e3.child(div().p(9).rounded(5).bg(PAPER.surfaceHigh).border_1().border_color(PAPER.rule).text_size(12.5).line_height("18px").text_color(PAPER.ink).child(pr.text)))
+                          .when(editing, (e3) =>
+                            e3.child(
+                              Input.new(this.reviseInput)
+                                .w_full()
+                                .h(30)
+                                .px(8)
+                                .rounded(5)
+                                .border_1()
+                                .border_color(PAPER.accent)
+                                .bg(PAPER.surfaceHigh)
+                                .text_size(12.5)
+                                .text_color(PAPER.ink)
                             )
-                            .child(textAction(s.cancel, `prop-no-${m.id}`, (_ev, c2) => {
-                              pr.status = "cancelled";
-                              this.editingProposalId = null;
-                              c2.notify();
-                            }))
-                        )
-                      );
-                  })
+                          )
+                          .when(pr.status === "pending", (e3) =>
+                            e3.child(
+                              h_flex()
+                                .gap(8)
+                                .child(textAction(s.approveSend, `prop-ok-${m.id}`, (_ev, c2) => { c2.spawn(async (acx) => this.approveProposal(m, acx)); }, { primary: true }))
+                                .when(!editing, (e4) =>
+                                  e4.child(textAction(s.reviseEdit, `prop-ed-${m.id}`, (_ev, c2) => {
+                                    this.editingProposalId = m.id;
+                                    this.reviseInput.set_value(pr.text);
+                                    this.reviseInput.focus();
+                                    c2.notify();
+                                  }, { active: true }))
+                                )
+                                .when(editing, (e4) =>
+                                  e4.child(textAction(s.reviseWithAi, `prop-ai-${m.id}`, (_ev, c2) => {
+                                    const note = this.reviseInput.value().trim();
+                                    this.editingProposalId = null;
+                                    if (note) c2.spawn(async (acx) => this.runAskTurn(`Önceki taslağı şu şekilde revize et: ${note}`, acx));
+                                    else c2.notify();
+                                  }, { active: true }))
+                                )
+                                .child(textAction(s.cancel, `prop-no-${m.id}`, (_ev, c2) => {
+                                  pr.status = "cancelled";
+                                  this.editingProposalId = null;
+                                  c2.notify();
+                                }))
+                            )
+                          );
+                      })
+                  )
               )
             )
             .when(this.chatBusy, (e2) =>
@@ -976,13 +1025,12 @@ export default class ArtifactPane extends View {
 
   shortSlideLabel(label) {
     const s = String(label || "").trim();
-    if (s.length <= 11) return s;
+    if (s.length <= 13) return s;
     if (s.startsWith("Görsel tur")) return s.replace("Görsel tur", "Tur");
     if (s.startsWith("Kanıt")) return "Kanıt";
-    if (s.startsWith("Sonraki")) return "Sonraki";
+    if (s.startsWith("Sonraki")) return "Sıradaki";
     if (s.includes("Önce") && s.includes("Sonra")) return "Önce/Sonra";
-    const firstWord = s.split(/\s+/)[0];
-    return firstWord && firstWord.length <= 11 ? firstWord : s.slice(0, 10) + "…";
+    return s.slice(0, 12).trim() + "…";
   }
 
   render(cx) {
@@ -993,7 +1041,6 @@ export default class ArtifactPane extends View {
     const activeSlide = slides[this.cardIndex] || null;
     const history = Array.isArray(art?.history) ? art.history : [];
     const stale = this.isStale();
-    const selCount = this.selectedActions.size;
     const narrowPane = (this.paneWidth || 640) < 500;
     const statusText = (s.statusLabel && s.statusLabel[art?.status]) || art?.status || "Tamamlandı";
     const statusColor = semanticInk(art?.status || "TAMAMLANDI");
@@ -1204,7 +1251,10 @@ export default class ArtifactPane extends View {
                         .cursor_pointer()
                         .when(h.path === this.manifestPath, (e3) => e3.bg(PAPER.surfaceHigh))
                         .hover((st) => st.bg(PAPER.hover))
-                        .on_click((_ev, c2) => { c2.spawn(async (acx) => this.loadManifest(h.path, acx)); })
+                        .on_click((_ev, c2) => {
+                          this.pinnedManualVersion = idx > 0;
+                          c2.spawn(async (acx) => this.loadManifest(h.path, acx));
+                        })
                         .child(div().font_semibold().text_size(12).text_color(PAPER.accent).child(`v${h.version}`))
                         .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(PAPER.ink).child(String(h.title || "")))
                         .child(div().text_size(11.5).text_color(PAPER.stone).child(formatAge(h.created_at, this.lang)))
@@ -1249,8 +1299,8 @@ export default class ArtifactPane extends View {
                     .min_h(0)
                     .overflow_y_scrollbar()
                     .px(!this.verticalMode && slides.length > 1 ? 42 : 26)
-                    .py(16)
-                    .gap(14)
+                    .py(14)
+                    .gap(12)
                     .children(
                       (this.verticalMode ? slides : activeSlide ? [activeSlide] : []).map((slide, localIdx) => {
                         const realIdx = this.verticalMode ? localIdx : this.cardIndex;
@@ -1258,14 +1308,14 @@ export default class ArtifactPane extends View {
                         const cue = slide.isCover ? this.summarizeTrustAndCues() : null;
                         return v_flex()
                           .w_full()
-                          .gap(13)
+                          .gap(11)
                           .when(slide.isCover, (e2) =>
                             e2.child(
                               v_flex()
                                 .w_full()
-                                .gap(7)
-                                .child(div().font_family(SERIF).text_size(26).font_bold().text_color(PAPER.ink).child(String(art.title || "")))
-                                .child(div().text_size(14).text_color(PAPER.inkSoft).child(String(art.bluf || "")))
+                                .gap(6)
+                                .child(div().font_family(SERIF).text_size(25).font_bold().text_color(PAPER.ink).child(String(art.title || "")))
+                                .child(div().text_size(13.5).line_height("20px").text_color(PAPER.inkSoft).child(String(art.bluf || "")))
                                 .when(Boolean(art.git), (e3) => e3.child(div().pt(1).child(renderQuietGitLine(art.git, this.lang))))
                             )
                           )
@@ -1429,129 +1479,52 @@ export default class ArtifactPane extends View {
       // 4. EXPANDABLE CHAT DRAWER
       .when(this.chatMessages.length > 0 || this.chatBusy, (el) => el.child(this.renderChatDrawer(cx)))
 
-      // 5. CALM BOTTOM DOCK (segmented mode pill + roomy input + spinning submit state)
+      // 5. ULTRA-CLEAN ASK-ONLY BOTTOM DOCK (always-on agentic assistant, zero mode clutter!)
       .when(Boolean(art) && !this.loading, (el) =>
         el.child(
           h_flex()
             .w_full()
             .flex_none()
-            .px(12)
-            .py(8)
-            .gap(7)
+            .px(14)
+            .py(9)
+            .gap(8)
             .items_center()
             .bg(PAPER.surface)
             .border_t_1()
             .border_color(PAPER.rule)
             .child(
-              h_flex()
-                .flex_none()
-                .p(2)
-                .gap(2)
-                .rounded(7)
-                .bg(PAPER.bg)
-                .border_1()
-                .border_color(PAPER.rule)
-                .child(
-                  h_flex()
-                    .id("bar-mode-send")
-                    .h(24)
-                    .px(7)
-                    .gap(4)
-                    .rounded(5)
-                    .items_center()
-                    .cursor_pointer()
-                    .when(this.chatMode === "send", (e) => e.bg(PAPER.accentTint))
-                    .hover((st) => st.bg(this.chatMode === "send" ? PAPER.accentTint : PAPER.surface))
-                    .on_click((_ev, c2) => {
-                      this.chatMode = "send";
-                      this.syncInputPlaceholder();
-                      c2.notify();
-                    })
-                    .child(ic("terminal", 12, this.chatMode === "send" ? PAPER.accent : PAPER.stone))
-                    .child(div().text_size(11.5).font_medium().text_color(this.chatMode === "send" ? PAPER.accent : PAPER.stone).child(selCount > 0 ? `${s.modeSend} (${selCount})` : s.modeSend))
-                )
-                .child(
-                  h_flex()
-                    .id("bar-mode-ask")
-                    .h(24)
-                    .px(7)
-                    .gap(4)
-                    .rounded(5)
-                    .items_center()
-                    .cursor_pointer()
-                    .when(this.chatMode === "ask", (e) => e.bg(PAPER.accentTint))
-                    .hover((st) => st.bg(this.chatMode === "ask" ? PAPER.accentTint : PAPER.surface))
-                    .on_click((_ev, c2) => {
-                      this.chatMode = "ask";
-                      this.syncInputPlaceholder();
-                      c2.notify();
-                    })
-                    .child(ic("message-circle", 12, this.chatMode === "ask" ? PAPER.accent : PAPER.stone))
-                    .child(div().text_size(11.5).font_medium().text_color(this.chatMode === "ask" ? PAPER.accent : PAPER.stone).child(s.modeAsk))
-                )
-            )
-            .when(this.chatMode === "ask", (e2) =>
-              e2.child(
-                textAction(s.powerMode, "bar-power-toggle", (_ev, c2) => {
-                  this.powerMode = !this.powerMode;
-                  this.syncInputPlaceholder();
-                  c2.notify();
-                }, { active: this.powerMode, icon: "zap", iconSize: 11.5, tooltip: s.powerTip })
-              )
-            )
-            .child(
               Input.new(this.inputState)
                 .flex_1()
-                .min_w(120)
-                .h(30)
-                .px(9)
-                .rounded(6)
+                .min_w(140)
+                .h(32)
+                .px(11)
+                .rounded(7)
                 .border_1()
-                .border_color(this.chatMode === "ask" && this.powerMode ? PAPER.accent : PAPER.ruleStrong)
+                .border_color(PAPER.ruleStrong)
                 .bg(PAPER.surfaceHigh)
                 .text_size(12.5)
                 .text_color(PAPER.ink)
-            )
-            .when(this.chatMode === "send", (e2) =>
-              e2.child(
-                h_flex()
-                  .id("btn-copy-prompt")
-                  .size(28)
-                  .flex_none()
-                  .rounded(6)
-                  .items_center()
-                  .justify_center()
-                  .cursor_pointer()
-                  .tooltip("Talimatı panoya kopyala")
-                  .hover((st) => st.bg(PAPER.hover))
-                  .on_click((_ev, c2) => {
-                    const msg = composeSelectedActionsPrompt(this.artifact, this.selectedActions, this.inputState.value(), this.lang);
-                    if (!msg.trim()) return;
-                    c2.write_to_clipboard(msg);
-                    notify({ title: s.copiedToast, body: msg.slice(0, 80), level: "success" });
-                  })
-                  .child(ic("copy", 13.5, PAPER.stone))
-              )
             )
             .child(
               h_flex()
                 .id("btn-submit-bar")
                 .flex_none()
-                .h(28)
-                .px(11)
-                .gap(5)
-                .rounded(6)
+                .h(32)
+                .px(13)
+                .gap(6)
+                .rounded(7)
                 .items_center()
                 .cursor_pointer()
                 .bg(PAPER.ink)
                 .hover((st) => st.bg("#332E27"))
-                .on_click((_ev, c2) => { c2.spawn(async (acx) => this.handlePrimarySubmit(acx)); })
+                .on_mouse_down("left", (_ev, c2) => c2.stop_propagation())
+                .on_click((_ev, c2) => { c2.stop_propagation(); c2.spawn(async (acx) => this.handlePrimarySubmit(acx)); })
                 .child(
                   this.chatBusy
-                    ? svg("mods/workspace-chrome/spinner.svg").id("submit-spin").size(12).flex_none().text_color(PAPER.bg).spin(800)
-                    : ic("send", 12, PAPER.bg)
+                    ? svg("mods/workspace-chrome/spinner.svg").id("submit-spin").size(12.5).flex_none().text_color(PAPER.bg).spin(800)
+                    : ic("message-circle", 13, PAPER.bg)
                 )
-                .child(div().text_size(12).font_medium().text_color(PAPER.bg).child(this.chatMode === "send" ? s.sendBtn : (this.chatBusy ? "Soruyor" : s.askBtn)))
+                .child(div().text_size(12.5).font_medium().text_color(PAPER.bg).child(this.chatBusy ? "Soruyor" : s.askBtn))
             )
         )
       );

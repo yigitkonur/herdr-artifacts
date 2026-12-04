@@ -154,6 +154,25 @@ export default class ArtifactHub extends View {
       .map((id) => this.byId[id])
       .filter((e) => e && !e.read_at && !e.archived);
 
+    // Maintain latest-by-tab and latest-by-terminal maps so open artifact-panes NEVER stay stuck on v6 when v7 lands!
+    const latestByTab = {};
+    const latestByTerminal = {};
+    for (const id of this.order) {
+      const e = this.byId[id];
+      if (!e || !e.manifest) continue;
+      const rec = {
+        id: e.id,
+        manifest: e.manifest,
+        on: e.machine || null,
+        terminal: e.terminal || null,
+        tab: e.tab || null,
+        revision: e.revision || 1,
+        created_at: e.created_at || null
+      };
+      if (e.tab && !latestByTab[e.tab]) latestByTab[e.tab] = rec;
+      if (e.terminal && !latestByTerminal[e.terminal]) latestByTerminal[e.terminal] = rec;
+    }
+
     setShared("artifacts", {
       byId: this.byId,
       order: this.order,
@@ -161,6 +180,8 @@ export default class ArtifactHub extends View {
       unreadCount: unread.length,
       updatedAt: Date.now()
     });
+    setShared("artifacts.latestByTab", latestByTab);
+    setShared("artifacts.latestByTerminal", latestByTerminal);
     setShared("artifacts.ackedTerminals", { ...this.ackedTerminals });
     if (mergedDirty && cx) {
       cx.spawn(async () => { await this.persist(); });

@@ -42,7 +42,7 @@ export function composeSelectedActionsPrompt(artifact, selectedIds, extraNote, l
   return `${base}${notePrefix}${note}`;
 }
 
-export function buildXmlAskPrompt({ artifact, manifestPath, terminal, machine, cwd, history, question, powerMode, lang = "tr" }) {
+export function buildXmlAskPrompt({ artifact, manifestPath, terminal, machine, cwd, history, question, lang = "tr" }) {
   // Trim oversized base64/noise while keeping full semantic content
   const compactArtifact = JSON.stringify(artifact, null, 2).slice(0, 24000);
   const turnsXml = (history || [])
@@ -54,23 +54,19 @@ export function buildXmlAskPrompt({ artifact, manifestPath, terminal, machine, c
     .join("\n");
 
   const replyLang = lang === "en" ? "English" : "Türkçe (yalın, net, gereksiz jargondan uzak)";
-  const powerRules = powerMode
-    ? `GÜÇ MODU AÇIK:
-- Kullanıcı soldaki ana oturuma bir talimat, düzeltme veya takip işi göndermeni isterse (veya bir taslağı revize etmeni isterse), ASLA kendin \`hc send\` çalıştırma.
-- Kısa açıklamanı yazdıktan sonra yanıtının EN SONUNA şu XML bloğunu ekle:
+  const agenticRules = `AGENTIC YETENEKLER (VARSAYILAN AÇIK):
+- İhtiyaç duyarsan bulunduğun çalışma dizinindeki (${cwd || "."}) dosyaları, git diff/log bilgisini okuyabilir veya \`hc read ${terminal || "<terminal>"}\` ile soldaki ana oturumun geçmişine bakabilirsin.
+- Kullanıcı doğrudan soru soruyorsa net, kısa ve taranabilir Markdown (başlık, madde, kod bloğu) ile yanıtla — gereksiz uzun paragraf yazma.
+- Kullanıcı soldaki ana oturuma bir talimat, düzeltme, değişiklik veya takip işi göndermeni isterse (veya bir taslağı revize etmeni isterse), ASLA doğrudan kendin \`hc send\` çalıştırma veya dosya değiştirme; kısa açıklamanı yazıp yanıtının EN SONUNA şu XML bloğunu ekle:
 <proposed_hc_send target="${terminal || ""}">
 Soldaki agent'a gönderilecek eksiksiz, net talimat
 </proposed_hc_send>
-- Kullanıcı bu taslağı ekranda görüp onayladığında veya revize ettiğinde Herdr gönderecektir.`
-    : `GÜÇ MODU KAPALI (Salt Okunur Mod):
-- ASLA dosya değiştirme, commit atma veya \`hc send\` çalıştırma. Yalnızca oku ve soruyu yanıtla.`;
+- Kullanıcı bu taslağı ekranda görüp onayladığında Herdr doğrudan soldaki oturuma gönderecektir.`;
 
   return `<system_instructions>
-Sen Herdr Artifact yan panelinde çalışan uzman soru-cevap asistanısın.
-- Yanıt dili: ${replyLang}. Kısa, doğrudan ve taranabilir cevap ver (duvar gibi uzun metin yazma).
-- İhtiyaç duyarsan bulunduğun çalışma dizinindeki (${cwd || "."}) dosyaları / git diff'i okuyabilirsin.
-- Ana oturumun detaylı geçmişine bakman gerekirse \`hc read ${terminal || "<terminal>"}\` komutunu çalıştırıp okuyabilirsin.
-- ${powerRules}
+Sen Herdr Artifact yan panelinde çalışan, repoyu ve oturumu bilen asistanısın.
+- Yanıt dili: ${replyLang}. Kısa, doğrudan ve okunaklı yanıt ver.
+- ${agenticRules}
 </system_instructions>
 
 <session_info terminal="${escXml(terminal || "")}" machine="${escXml(machine || "local")}" cwd="${escXml(cwd || "")}" manifest="${escXml(manifestPath || "")}" />
@@ -82,8 +78,6 @@ ${escXml(compactArtifact)}
 <conversation_history>
 ${turnsXml || "  <!-- İlk soru -->"}
 </conversation_history>
-
-<power_mode enabled="${powerMode ? "true" : "false"}" />
 
 <current_question>
 ${escXml(question)}
@@ -136,8 +130,8 @@ export function extractAssistantReply(rawStdout) {
   return { text, proposal };
 }
 
-export async function askArtifactNative({ artifact, manifestPath, terminal, machine, cwd, history, question, powerMode, lang = "tr" }) {
-  const prompt = buildXmlAskPrompt({ artifact, manifestPath, terminal, machine, cwd, history, question, powerMode, lang });
+export async function askArtifactNative({ artifact, manifestPath, terminal, machine, cwd, history, question, lang = "tr" }) {
+  const prompt = buildXmlAskPrompt({ artifact, manifestPath, terminal, machine, cwd, history, question, lang });
   const execOpts = { on: machine || null, cwd: cwd || undefined, timeout: 90000 };
 
   // Primary engine: exact user-specified Gemini 4 Hydrogen Medium print mode
