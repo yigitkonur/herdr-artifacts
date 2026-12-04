@@ -26,8 +26,12 @@ export default class ArtifactHub extends View {
     this.ackedTerminals = {};
     this.seenLabel = new Map();
     this.inFlight = new Set();
+    this.splitCooldownByTab = new Map();
     this.lastActionSeq = 0;
     this.persistQueue = Promise.resolve();
+    this.userCfg = { auto_open_pane: true, notify_on_arrive: true };
+    this.lastCfgLoad = 0;
+    this.lastDedupCheck = 0;
 
     if (checking()) return;
     cx.spawn(async (acx) => {
@@ -56,10 +60,53 @@ export default class ArtifactHub extends View {
       }
     } catch {}
 
+    await this.refreshUserConfig();
     await this.scanLocalStore();
+    // Seed seenLabel from persisted index so hot-reloading artifact-hub NEVER re-splits already-processed or finished artifacts!
+    for (const id of this.order) {
+      const e = this.byId[id];
+      if (e?.terminal && e.manifest && !this.seenLabel.has(e.terminal)) {
+        this.seenLabel.set(e.terminal, e.manifest);
+      }
+    }
+    this.deduplicateArtifactPanes();
     this.ready = true;
     this.publishShared();
     this.tick(cx);
+  }
+
+  deduplicateArtifactPanes() {
+    this.lastDedupCheck = Date.now();
+    const byTab = new Map();
+    for (const p of panes()) {
+      if (p.mod !== "artifact-pane" || !p.tab) continue;
+      if (!byTab.has(p.tab)) byTab.set(p.tab, []);
+      byTab.get(p.tab).push(p);
+    }
+    for (const [, list] of byTab.entries()) {
+      if (list.length <= 1) continue;
+      // Keep ONLY one artifact-pane per tab (prefer focused or rightmost/newest), close all duplicate splits immediately!
+      const keep = list.find((p) => p.focused) || list[list.length - 1];
+      for (const extra of list) {
+        if (extra.pane !== keep.pane) {
+          run("pane.close", { pane: extra.pane });
+        }
+      }
+    }
+  }
+
+  async refreshUserConfig() {
+    this.lastCfgLoad = Date.now();
+    try {
+      const txt = await readTextFile(`${home()}/.config/herdr-artifact/config.json`);
+      if (!txt) return;
+      const parsed = JSON.parse(txt);
+      const hCfg = parsed?.herdr || {};
+      this.userCfg = {
+        auto_open_pane: hCfg.auto_open_pane !== false,
+        notify_on_arrive: hCfg.notify_on_arrive !== false
+      };
+    } catch {}
   }
 
   async scanLocalStore() {
@@ -352,10 +399,11 @@ export default class ArtifactHub extends View {
       await this.persist();
       this.publishShared();
 
-      // Silently open or update right-hand artifact-pane in that terminal's tab (never steals focus!)
+      // Silently open or update right-hand artifact-pane ONLY for genuinely NEW artifacts (never re-split on hub reload or already-archived entries!)
+      const isNewArtifact = !prev;
       if (pInfo && tabId) {
-        const existingArtPane = panes().find((p) => p.tab === tabId && p.mod === "artifact-pane");
-        if (existingArtPane) {
+        const existingArtPanes = panes().filter((p) => p.tab === tabId && p.mod === "artifact-pane");
+        if (existingArtPanes.length > 0) {
           setShared("artifacts.reload", {
             tab: tabId,
             manifest: manifestPath,
@@ -363,17 +411,25 @@ export default class ArtifactHub extends View {
             terminal: addr,
             seq: Date.now()
           });
-        } else {
-          run("pane.split", {
-            direction: "right",
-            pane: pInfo.pane,
-            mod: "artifact-pane",
-            props: { terminal: addr, tab: tabId, manifest: manifestPath, on }
-          });
+          // Clean up any accidental duplicate splits on this tab
+          for (const extra of existingArtPanes.slice(1)) {
+            run("pane.close", { pane: extra.pane });
+          }
+        } else if (isNewArtifact && this.userCfg.auto_open_pane !== false) {
+          const lastSplit = this.splitCooldownByTab.get(tabId) || 0;
+          if (Date.now() - lastSplit > 4000) {
+            this.splitCooldownByTab.set(tabId, Date.now());
+            run("pane.split", {
+              direction: "right",
+              pane: pInfo.pane,
+              mod: "artifact-pane",
+              props: { terminal: addr, tab: tabId, manifest: manifestPath, on }
+            });
+          }
         }
       }
 
-      if (!prev) {
+      if (!prev && this.userCfg.notify_on_arrive !== false) {
         notify({
           title: `Artifact hazır · ${ag?.space_name || art.project || ""}`,
           body: art.title,
@@ -442,21 +498,22 @@ export default class ArtifactHub extends View {
         this.ackedTerminals[primaryTerm] = now;
       }
 
-      // Close matching artifact-pane reliably (live terminal tab -> explicit pane -> stored tab)
+      // Close ALL matching artifact-panes on that tab reliably (prevents any duplicate orphan panes!)
       const allPanes = panes();
-      let paneToClose = intent.pane ? allPanes.find((p) => p.pane === intent.pane && p.mod === "artifact-pane") : null;
-      if (!paneToClose && primaryTerm) {
-        const liveTermPane = allPanes.find((p) => p.terminal === primaryTerm);
-        if (liveTermPane?.tab) {
-          paneToClose = allPanes.find((p) => p.tab === liveTermPane.tab && p.mod === "artifact-pane") || null;
+      const targetTab = (primaryTerm && allPanes.find((p) => p.terminal === primaryTerm)?.tab)
+        || (intent.pane && allPanes.find((p) => p.pane === intent.pane)?.tab)
+        || intent.tab
+        || matched[0]?.tab
+        || null;
+      const toClose = new Set();
+      if (intent.pane) toClose.add(intent.pane);
+      if (targetTab) {
+        for (const p of allPanes) {
+          if (p.tab === targetTab && p.mod === "artifact-pane") toClose.add(p.pane);
         }
       }
-      const fallbackTab = intent.tab || matched[0]?.tab || null;
-      if (!paneToClose && fallbackTab) {
-        paneToClose = allPanes.find((p) => p.tab === fallbackTab && p.mod === "artifact-pane") || null;
-      }
-      if (paneToClose?.pane) {
-        run("pane.close", { pane: paneToClose.pane });
+      for (const pid of toClose) {
+        run("pane.close", { pane: pid });
       }
       return matched.length > 0 || (isFinish && Boolean(primaryTerm));
     }
@@ -494,6 +551,14 @@ export default class ArtifactHub extends View {
   tick(cx) {
     this.handleActionIntents(cx);
     if (window()?.visible === false) return;
+    const now = Date.now();
+    if (now - this.lastCfgLoad > 5000) {
+      this.lastCfgLoad = now;
+      cx.spawn(async () => { await this.refreshUserConfig(); });
+    }
+    if (now - this.lastDedupCheck > 2000) {
+      this.deduplicateArtifactPanes();
+    }
 
     let staleChanged = false;
     const terms = terminals();

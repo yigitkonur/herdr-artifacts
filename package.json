@@ -1,0 +1,21 @@
+{
+  "name": "herdr-artifacts",
+  "version": "2.0.0",
+  "type": "module",
+  "description": "Sepia Editorial Story Deck artifact system for Herdr — CLI, 42-component catalog, GPUI mods, Cloudflare Share, and unified React Ink Studio TUI",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yigitkonur/herdr-artifacts.git"
+  },
+  "bin": {
+    "herdr-artifacts": "./installer/index.mjs",
+    "herdr-artifact": "./cli/herdr-artifact"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "ink": "^5.1.0",
+    "react": "^18.3.1"
+  }
+}

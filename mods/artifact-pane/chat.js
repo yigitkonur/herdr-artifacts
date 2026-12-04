@@ -4,7 +4,34 @@
 //    `agy -p --model gemini-4-hydrogen-medium --output-format json --disable-slash-commands`
 //    with full XML <artifact_context> + <session_info> + <conversation_history> + Power Mode approval/revision.
 
-import { exec, hc } from "herdr";
+import { exec, hc, home, readTextFile } from "herdr";
+
+async function loadChatConfig() {
+  const defaults = {
+    engine: "agy",
+    model: "gemini-4-hydrogen-medium",
+    fallback_engine: "claude",
+    timeout_sec: 75,
+    max_history_turns: 10,
+    max_context_chars: 20000
+  };
+  try {
+    const raw = await readTextFile(`${home()}/.config/herdr-artifact/config.json`);
+    if (!raw) return defaults;
+    const j = JSON.parse(raw);
+    const c = j?.chat || {};
+    return {
+      engine: c.engine || defaults.engine,
+      model: c.model || defaults.model,
+      fallback_engine: c.fallback_engine ?? defaults.fallback_engine,
+      timeout_sec: Math.max(10, Math.min(300, Number(c.timeout_sec) || defaults.timeout_sec)),
+      max_history_turns: Math.max(2, Math.min(30, Number(c.max_history_turns) || defaults.max_history_turns)),
+      max_context_chars: Math.max(2000, Math.min(120000, Number(c.max_context_chars) || defaults.max_context_chars))
+    };
+  } catch {
+    return defaults;
+  }
+}
 
 function escXml(s) {
   return String(s ?? "")
@@ -42,11 +69,11 @@ export function composeSelectedActionsPrompt(artifact, selectedIds, extraNote, l
   return `${base}${notePrefix}${note}`;
 }
 
-export function buildXmlAskPrompt({ artifact, manifestPath, terminal, machine, cwd, history, question, lang = "tr" }) {
+export function buildXmlAskPrompt({ artifact, manifestPath, terminal, machine, cwd, history, question, lang = "tr", maxContextChars = 20000, maxHistoryTurns = 10 }) {
   // Trim oversized base64/noise while keeping full semantic content & preventing ARG_MAX overflow
-  const compactArtifact = JSON.stringify(artifact, null, 2).slice(0, 20000);
+  const compactArtifact = JSON.stringify(artifact, null, 2).slice(0, maxContextChars);
   const turnsXml = (history || [])
-    .slice(-10)
+    .slice(-maxHistoryTurns)
     .map((m, i) => {
       const tag = m.role === "user" ? "user" : "assistant";
       const clipped = String(m.text || "").slice(0, 1800);
@@ -132,45 +159,75 @@ export function extractAssistantReply(rawStdout) {
   return { text, proposal };
 }
 
-export async function askArtifactNative({ artifact, manifestPath, terminal, machine, cwd, history, question, lang = "tr" }) {
-  const prompt = buildXmlAskPrompt({ artifact, manifestPath, terminal, machine, cwd, history, question, lang });
-  const execOpts = { on: machine || null, cwd: cwd || undefined, timeout: 90000 };
-
-  // Primary engine: exact user-specified Gemini 4 Hydrogen Medium print mode
+async function runAskEngine(engineName, model, prompt, timeoutSec, execOpts) {
+  if (engineName === "claude") {
+    const args = ["-p", "--output-format", "json"];
+    if (model && /^(sonnet|opus|haiku|claude-)/i.test(model)) args.push("--model", model);
+    args.push(prompt);
+    const res = await exec("claude", args, execOpts);
+    return { res, label: `claude${model && /^(sonnet|opus|haiku|claude-)/i.test(model) ? ` · ${model}` : ""}` };
+  }
+  if (engineName === "codex") {
+    const res = await exec("codex", ["exec", prompt], execOpts);
+    return { res, label: "codex" };
+  }
+  const agyModel = model && !/^(sonnet|opus|haiku)$/i.test(model) ? model : "gemini-4-hydrogen-medium";
   const res = await exec(
     "agy",
     [
-      "--model", "gemini-4-hydrogen-medium",
+      "--model", agyModel,
       "--output-format", "json",
       "--disable-slash-commands",
-      "--print-timeout", "75s",
+      "--print-timeout", `${timeoutSec}s`,
       "-p", prompt
     ],
     execOpts
   );
+  return { res, label: `agy · ${agyModel}` };
+}
 
-  if (res.code === 0 && (res.stdout || "").trim()) {
-    const out = extractAssistantReply(res.stdout);
+export async function askArtifactNative({ artifact, manifestPath, terminal, machine, cwd, history, question, lang = "tr" }) {
+  const cfg = await loadChatConfig();
+  const prompt = buildXmlAskPrompt({
+    artifact,
+    manifestPath,
+    terminal,
+    machine,
+    cwd,
+    history,
+    question,
+    lang,
+    maxContextChars: cfg.max_context_chars,
+    maxHistoryTurns: cfg.max_history_turns
+  });
+  const execOpts = { on: machine || null, cwd: cwd || undefined, timeout: (cfg.timeout_sec + 15) * 1000 };
+
+  // Primary engine configured via ~/.config/herdr-artifact/config.json (live-reloaded, zero restart!)
+  const primary = await runAskEngine(cfg.engine, cfg.model, prompt, cfg.timeout_sec, execOpts);
+  if (primary.res.code === 0 && (primary.res.stdout || "").trim()) {
+    const out = extractAssistantReply(primary.res.stdout);
     if (out.proposal && !out.proposal.target && terminal) out.proposal.target = terminal;
-    return { ok: true, engine: "agy · gemini-4-hydrogen-medium", ...out };
+    return { ok: true, engine: primary.label, ...out };
   }
 
-  // Automatic fallback for external repo users who only have claude or codex installed
-  const stderrLower = String(res.stderr || "").toLowerCase();
-  const missingAgy = res.code === 127 || stderrLower.includes("not found") || stderrLower.includes("no such file");
-  if (missingAgy) {
-    const claudeRes = await exec("claude", ["-p", "--output-format", "json", prompt], execOpts);
-    if (claudeRes.code === 0 && (claudeRes.stdout || "").trim()) {
-      const out = extractAssistantReply(claudeRes.stdout);
-      if (out.proposal && !out.proposal.target && terminal) out.proposal.target = terminal;
-      return { ok: true, engine: "claude -p (fallback)", ...out };
+  // Automatic fallback engine when primary CLI is missing or fails
+  if (cfg.fallback_engine && cfg.fallback_engine !== "none" && cfg.fallback_engine !== cfg.engine) {
+    const stderrLower = String(primary.res.stderr || "").toLowerCase();
+    const missingBin = primary.res.code === 127 || stderrLower.includes("not found") || stderrLower.includes("no such file");
+    if (missingBin) {
+      const fb = await runAskEngine(cfg.fallback_engine, null, prompt, cfg.timeout_sec, execOpts);
+      if (fb.res.code === 0 && (fb.res.stdout || "").trim()) {
+        const out = extractAssistantReply(fb.res.stdout);
+        if (out.proposal && !out.proposal.target && terminal) out.proposal.target = terminal;
+        return { ok: true, engine: `${fb.label} (fallback)`, ...out };
+      }
     }
   }
 
   return {
     ok: false,
-    engine: "agy",
-    error: (res.stderr || res.stdout || `Exit ${res.code}`).trim().slice(0, 400)
+    engine: primary.label,
+    error: (primary.res.stderr || primary.res.stdout || `Exit ${primary.res.code}`).trim().slice(0, 400)
   };
 }
 

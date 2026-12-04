@@ -256,6 +256,8 @@ export default class ArtifactPane extends View {
     this.mediaMap = new Map();
     this.mediaMeta = new Map();
     this._storyCanScrollMore = false;
+    this.tallImageRatio = 2.2;
+    this.defaultShareTtl = "30d";
     this.cardIndex = Number(p.initialCard || 0);
     this._initialCardPending = Number(p.initialCard || 0);
     this.verticalMode = false;
@@ -466,6 +468,17 @@ export default class ArtifactPane extends View {
     cx.notify();
 
     try {
+      // Refresh live runtime thresholds from ~/.config/herdr-artifact/config.json (zero restart!)
+      try {
+        const cfgTxt = await readTextFile(`${home()}/.config/herdr-artifact/config.json`);
+        if (cfgTxt) {
+          const j = JSON.parse(cfgTxt);
+          const ratio = Number(j?.herdr?.tall_image_ratio);
+          if (Number.isFinite(ratio) && ratio >= 1.2 && ratio <= 10) this.tallImageRatio = ratio;
+          if (j?.default_ttl === "permanent" || j?.default_ttl === "30d") this.defaultShareTtl = j.default_ttl;
+        }
+      } catch {}
+
       let rawText = null;
       try {
         rawText = await (this.on ? readTextFile(manifestPath, { on: this.on }) : readTextFile(manifestPath));
@@ -511,7 +524,7 @@ export default class ArtifactPane extends View {
     const dims = readImageDimensions(bytes);
     const w = dims?.w || 0;
     const h = dims?.h || 0;
-    const tall = w > 0 && h > 0 && (h / w) > 2.2;
+    const tall = w > 0 && h > 0 && (h / w) > (this.tallImageRatio || 2.2);
     let thumbRel = null;
 
     if (tall) {
@@ -806,9 +819,10 @@ export default class ArtifactPane extends View {
     this.sharing = true;
     this.shareMenuOpen = false;
     cx.notify();
+    const effTtl = ttl || this.defaultShareTtl || "30d";
     const res = this.on
-      ? await exec("sh", ["-c", 'PATH="$HOME/.local/bin:$PATH" herdr-artifact share "$1" --ttl "$2"', "art-rsh", this.manifestPath, ttl || "30d"], { on: this.on })
-      : await exec(`${home()}/.local/bin/herdr-artifact`, ["share", this.manifestPath, "--ttl", ttl || "30d"]);
+      ? await exec("sh", ["-c", 'PATH="$HOME/.local/bin:$PATH" herdr-artifact share "$1" --ttl "$2"', "art-rsh", this.manifestPath, effTtl], { on: this.on })
+      : await exec(`${home()}/.local/bin/herdr-artifact`, ["share", this.manifestPath, "--ttl", effTtl]);
     this.sharing = false;
     if (res.code === 0) {
       try {
@@ -1366,12 +1380,12 @@ export default class ArtifactPane extends View {
 
   shortSlideLabel(label) {
     const s = String(label || "").trim();
-    if (s.length <= 13) return s;
     if (s.startsWith("Görsel tur")) return s.replace("Görsel tur", "Tur");
+    if (s.includes("Önce") && s.includes("Sonra")) return "Önce/Sonra";
     if (s.startsWith("Kanıt")) return "Kanıt";
     if (s.startsWith("Sonraki")) return "Sıradaki";
-    if (s.includes("Önce") && s.includes("Sonra")) return "Önce/Sonra";
-    return s.slice(0, 12).trim() + "…";
+    if (s.length <= 12) return s;
+    return s.slice(0, 11).trim() + "…";
   }
 
   render(cx) {
@@ -1664,7 +1678,8 @@ export default class ArtifactPane extends View {
                     .track_scroll(this.storyScroll)
                     .on_scroll_wheel((_ev, c2) => this.syncScrollOverflow(c2))
                     .px(!this.verticalMode && slides.length > 1 ? 42 : 26)
-                    .py(14)
+                    .pt(14)
+                    .pb(this._storyCanScrollMore ? 44 : 16)
                     .gap(12)
                     .child(div().id("story-top-sentinel").h(0).w_full().flex_none())
                     .children(
@@ -1845,13 +1860,21 @@ export default class ArtifactPane extends View {
                 )
       )
 
-      // 3. STORY PAGER STRIP (center tabs pixel-locked dead-center across every slide!)
-      .when(Boolean(art) && !this.loading && !this.verticalMode && slides.length > 1, (el) =>
-        el.child(
+      // 3. STORY PAGER STRIP (collision-proof across any slide count & pane width!)
+      .when(Boolean(art) && !this.loading && !this.verticalMode && slides.length > 1, (el) => {
+        const prevLabel = this.cardIndex > 0 ? this.shortSlideLabel(slides[this.cardIndex - 1].label) : "";
+        const nextLabel = this.cardIndex < slides.length - 1 ? this.shortSlideLabel(slides[this.cardIndex + 1].label) : "";
+        const sideSlotW = Math.max(96, Math.max(prevLabel.length, nextLabel.length) * 7.4 + 42);
+        const centerLabelsW = slides.reduce((sum, sl) => sum + this.shortSlideLabel(sl.label).length * 7.1, 0)
+          + Math.max(0, slides.length - 1) * 10
+          + 24;
+        const canShowFullTabs = !narrowPane && ((this.paneWidth || 640) - 32) >= (centerLabelsW + sideSlotW * 2);
+
+        return el.child(
           h_flex()
             .w_full()
             .flex_none()
-            .px(16)
+            .px(14)
             .py(7)
             .gap(8)
             .items_center()
@@ -1862,15 +1885,15 @@ export default class ArtifactPane extends View {
               h_flex()
                 .flex_1()
                 .min_w(0)
+                .overflow_hidden()
                 .justify_start()
                 .when(this.cardIndex > 0, (e2) =>
-                  e2.child(textAction(this.shortSlideLabel(slides[this.cardIndex - 1].label), "story-prev", (_e, c2) => this.goToSlide(this.cardIndex - 1, c2), { color: PAPER.inkSoft, icon: "chevron-left", iconSize: 13, tooltip: `Önceki: ${slides[this.cardIndex - 1].label} (←)` }))
+                  e2.child(textAction(prevLabel, "story-prev", (_e, c2) => this.goToSlide(this.cardIndex - 1, c2), { color: PAPER.inkSoft, icon: "chevron-left", iconSize: 13, tooltip: `Önceki: ${slides[this.cardIndex - 1].label} (←)` }))
                 )
             )
             .child(
-              narrowPane
-                ? div().flex_none().text_size(11.5).font_medium().text_color(PAPER.stone).child(`${this.cardIndex + 1} / ${slides.length}`)
-                : h_flex()
+              canShowFullTabs
+                ? h_flex()
                     .flex_none()
                     .gap(10)
                     .items_center()
@@ -1887,18 +1910,40 @@ export default class ArtifactPane extends View {
                           .tooltip(`${idx + 1}. ${sl.label}`)
                       )
                     )
+                : h_flex()
+                    .flex_none()
+                    .gap(6)
+                    .items_center()
+                    .when(slides.length <= 10, (e2) =>
+                      e2.children(
+                        slides.map((sl, idx) =>
+                          div()
+                            .id(`story-dot-${idx}`)
+                            .h(6)
+                            .w(idx === this.cardIndex ? 16 : 6)
+                            .rounded(3)
+                            .cursor_pointer()
+                            .bg(idx === this.cardIndex ? PAPER.accent : idx < this.cardIndex ? PAPER.inkSoft : PAPER.ruleStrong)
+                            .hover((st) => st.bg(PAPER.accent))
+                            .on_click((_ev, c2) => this.goToSlide(idx, c2))
+                            .tooltip(`${idx + 1}. ${sl.label}`)
+                        )
+                      )
+                    )
+                    .child(div().ml(3).font_family(MONO).text_size(11).font_medium().text_color(PAPER.stone).child(`${this.cardIndex + 1}/${slides.length}`))
             )
             .child(
               h_flex()
                 .flex_1()
                 .min_w(0)
+                .overflow_hidden()
                 .justify_end()
                 .when(this.cardIndex < slides.length - 1, (e2) =>
-                  e2.child(textAction(this.shortSlideLabel(slides[this.cardIndex + 1].label), "story-next", (_e, c2) => this.goToSlide(this.cardIndex + 1, c2), { color: PAPER.accent, iconRight: "chevron-right", iconSize: 13, tooltip: `Sonraki: ${slides[this.cardIndex + 1].label} (→)` }))
+                  e2.child(textAction(nextLabel, "story-next", (_e, c2) => this.goToSlide(this.cardIndex + 1, c2), { color: PAPER.accent, iconRight: "chevron-right", iconSize: 13, tooltip: `Sonraki: ${slides[this.cardIndex + 1].label} (→)` }))
                 )
             )
-        )
-      )
+        );
+      })
 
       // 4. EXPANDABLE CHAT DRAWER
       .when(this.chatMessages.length > 0 || this.chatBusy, (el) => el.child(this.renderChatDrawer(cx)))

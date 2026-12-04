@@ -183,8 +183,8 @@ function stripHtmlPreview(html) {
     .slice(0, 360);
 }
 
-// Balanced multi-row card grid: eliminates awkward 3+1 orphan wraps (4 items -> 2x2, 6 -> 3x2, etc.)
-function cardGrid(nodes, preferredCols = null, gap = 10) {
+// Balanced responsive multi-row card grid: eliminates 3+1 orphan wraps AND squeezes on narrow panes!
+function cardGrid(nodes, preferredCols = null, gap = 10, paneWidth = 640) {
   const list = (nodes || []).filter(Boolean);
   const n = list.length;
   if (n === 0) return v_flex().w_full();
@@ -195,6 +195,9 @@ function cardGrid(nodes, preferredCols = null, gap = 10) {
     else if (n === 5 || n === 6) cols = 3;
     else cols = 2;
   }
+  const w = paneWidth || 640;
+  if (w < 410) cols = 1;
+  else if (w < 560) cols = Math.min(cols, 2);
   const rows = [];
   for (let i = 0; i < n; i += cols) {
     rows.push(
@@ -2260,7 +2263,9 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                 .when(Boolean(env.version), (e) => e.child(div().font_family(MONO).text_size(11).text_color(PAPER.stone).child(String(env.version))))
                 .when(Boolean(env.detail), (e) => e.child(div().text_size(12).text_color(PAPER.inkSoft).child(String(env.detail))));
             }),
-            envs.length === 4 ? 2 : null
+            envs.length === 4 ? 2 : null,
+            10,
+            view.paneWidth
           )
         );
     }
@@ -2297,7 +2302,8 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                 .when(Boolean(p.note), (e) => e.child(div().text_size(11.5).text_color(PAPER.stone).child(String(p.note))));
             }),
             phases.length === 4 ? 2 : null,
-            8
+            8,
+            view.paneWidth
           )
         );
     }
@@ -2319,7 +2325,9 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
             .child(div().font_family(SERIF).text_size(17).font_bold().text_color(it.tone ? semanticInk(it.tone) : PAPER.ink).child(String(it.verdict || "")))
             .when(Boolean(it.detail), (e) => e.child(div().text_size(12).line_height("17px").text_color(PAPER.inkSoft).child(String(it.detail))))
         ),
-        items.length === 4 ? 2 : null
+        items.length === 4 ? 2 : null,
+        10,
+        view.paneWidth
       );
     }
 
@@ -2357,7 +2365,9 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                   e.child(div().mt(3).w_full().h(6).rounded(3).bg(PAPER.surface).child(div().h(6).rounded(3).w(`${Math.max(0, Math.min(100, it.meter_pct))}%`).bg(col)))
                 );
             }),
-            cols
+            cols,
+            10,
+            view.paneWidth
           )
         );
     }
@@ -2396,7 +2406,9 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                 )
                 .child(ic("external-link", 13, PAPER.stone))
             ),
-            items.length === 1 ? 1 : 2
+            items.length === 1 ? 1 : 2,
+            10,
+            view.paneWidth
           )
         );
     }
@@ -2517,7 +2529,8 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                   )
               ),
               pins.length === 4 ? 2 : null,
-              8
+              8,
+              view.paneWidth
             )
           )
         );
