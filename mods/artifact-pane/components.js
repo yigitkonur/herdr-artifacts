@@ -1285,7 +1285,9 @@ export function renderBlock(block, keyPrefix, view, cx, opts = {}) {
                     files.map((f, idx) => {
                       const fPath = typeof f === "string" ? f : (f.path || f.file || f.name || "");
                       const fWhy = typeof f === "object" ? (f.why || f.reason || f.summary || f.note || "") : "";
-                      const hasStats = typeof f === "object" && (f.added != null || f.removed != null);
+                      const addN = typeof f === "object" ? (Number(f.added) || 0) : 0;
+                      const delN = typeof f === "object" ? (Number(f.removed) || 0) : 0;
+                      const hasStats = addN > 0 || delN > 0;
                       return v_flex()
                         .py(9)
                         .gap(3)

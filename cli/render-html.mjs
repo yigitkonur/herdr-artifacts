@@ -694,10 +694,14 @@ function renderBlock(b, ctx, opts = {}) {
             <div class="hairline-list">${files.map((f) => {
               const fPath = typeof f === "string" ? f : (f.path || f.file || f.name || "");
               const fWhy = typeof f === "object" ? (f.why || f.reason || f.summary || f.note || "") : "";
+              const addN = typeof f === "object" ? (Number(f.added) || 0) : 0;
+              const delN = typeof f === "object" ? (Number(f.removed) || 0) : 0;
+              const statsHtml = addN > 0 || delN > 0
+                ? `<span class="mono small tone-ok">+${esc(addN)}</span><span class="mono small tone-danger">-${esc(delN)}</span>`
+                : "";
               return `<div class="file-line">
                 <span class="mono small strong grow">${esc(fPath)}</span>
-                <span class="mono small tone-ok">+${esc(f.added ?? 0)}</span>
-                <span class="mono small tone-danger">-${esc(f.removed ?? 0)}</span>
+                ${statsHtml}
                 ${fWhy ? `<div class="row-sub full">${esc(fWhy)}</div>` : ""}
               </div>`;
             }).join("")}</div>
