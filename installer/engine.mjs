@@ -360,7 +360,16 @@ export function loadPromptSnippet(lang, askTool) {
   return fs.readFileSync(p, "utf8").trim().replaceAll("{{ASK_TOOL}}", askTool);
 }
 
+// A file installed from the working agreement (github.com/yigitkonur/global-agent-config-2027) carries its own
+// delivery section between the herdr-artifact markers, as one numbered section of that file. Replacing the block
+// puts a second contract in the middle of the agreement and removing it cuts the section out, so both leave
+// such a file exactly as it is.
+export function hasWorkingAgreement(text) {
+  return /<!-- working-agreement:start\b/.test(text);
+}
+
 export function upsertMarkedBlock(existing, block) {
+  if (hasWorkingAgreement(existing)) return { text: existing, action: "kept", kept: true };
   const re = /<!-- herdr-artifact:start -->[\s\S]*?<!-- herdr-artifact:end -->/m;
   if (re.test(existing)) {
     return { text: existing.replace(re, block).trim() + "\n", action: "updated" };
@@ -370,6 +379,7 @@ export function upsertMarkedBlock(existing, block) {
 }
 
 export function removeMarkedBlock(existing) {
+  if (hasWorkingAgreement(existing)) return { text: existing, changed: false, kept: true };
   const re = /\n*<!-- herdr-artifact:start -->[\s\S]*?<!-- herdr-artifact:end -->\n*/m;
   if (!re.test(existing)) return { text: existing, changed: false };
   const cleaned = existing.replace(re, "\n\n").replace(/^\n+/, "").replace(/\n{3,}/g, "\n\n").trim();
@@ -548,22 +558,22 @@ export function applyPlan(env, selections, { dryRun = false } = {}) {
         if (act.enable) {
           fs.mkdirSync(path.dirname(act.target), { recursive: true });
           const prev = fs.existsSync(act.target) ? fs.readFileSync(act.target, "utf8") : "";
-          const { text, action } = upsertMarkedBlock(prev, act.snippet);
+          const { text, action, kept } = upsertMarkedBlock(prev, act.snippet);
           if (text !== prev) {
             if (prev) backupFileBounded(act.target, ts);
             fs.writeFileSync(act.target, text, "utf8");
             results.push({ ok: true, label: act.label, target: act.target, note: action });
           } else {
-            results.push({ ok: true, label: act.label, target: act.target, note: "unchanged" });
+            results.push({ ok: true, label: act.label, target: act.target, note: kept ? "kept (working agreement owns this block)" : "unchanged" });
           }
         } else if (fs.existsSync(act.target)) {
           const prev = fs.readFileSync(act.target, "utf8");
-          const { text, changed } = removeMarkedBlock(prev);
+          const { text, changed, kept } = removeMarkedBlock(prev);
           if (changed) {
             backupFileBounded(act.target, ts);
             fs.writeFileSync(act.target, text, "utf8");
           }
-          results.push({ ok: true, label: act.label, target: act.target, note: changed ? "removed" : "not present" });
+          results.push({ ok: true, label: act.label, target: act.target, note: changed ? "removed" : kept ? "kept (working agreement owns this block)" : "not present" });
         }
       } else if (act.kind === "config") {
         const nextCfg = mergeWithDefaults(act.config);
