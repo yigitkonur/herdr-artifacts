@@ -459,9 +459,10 @@ export function computePlan(env, selections) {
   }
 
   const harnessSpecs = [
-    { key: "gemini", askTool: "ask_question", label: "Gemini / Antigravity global kuralı", target: env.files.geminiMd },
-    { key: "claude", askTool: "AskUserQuestion", label: "Claude Code global kuralı", target: env.files.claudeMd },
-    { key: "codex", askTool: lang === "en" ? "structured multiple-choice question" : "yapılandırılmış çoktan seçmeli soru", label: "Codex global kuralı", target: env.files.codexMd }
+    // askTool is written into the snippet as it stands, so each value carries its own backticks.
+    { key: "gemini", askTool: "`ask_question`", label: "Gemini / Antigravity global kuralı", target: env.files.geminiMd },
+    { key: "claude", askTool: "`AskUserQuestion`", label: "Claude Code global kuralı", target: env.files.claudeMd },
+    { key: "codex", askTool: lang === "en" ? "`request_user_input_async`, or `request_user_input` in Plan mode" : "`request_user_input_async`, Plan modunda `request_user_input`", label: "Codex global kuralı", target: env.files.codexMd }
   ];
   for (const h of harnessSpecs) {
     const enabled = Boolean(selections[h.key]);

@@ -661,6 +661,35 @@ function loadCrafterPromptBody() {
   return "";
 }
 
+// The Claude engine answers through Claude Code's structured output (--json-schema), so the deck arrives as a
+// parsed object and can never be a string that fails JSON.parse. The schema fixes only the envelope: what goes
+// into a block stays free here and is checked by validateArtifact, which knows the 42 block types.
+const CRAFT_OUTPUT_SCHEMA = {
+  type: "object",
+  properties: {
+    version: { type: "string" },
+    project: { type: "string" },
+    status: { type: "string", enum: [...VALID_STATUSES] },
+    lang: { type: "string" },
+    title: { type: "string" },
+    bluf: { type: "string" },
+    git: { type: "object" },
+    cards: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          label: { type: "string" },
+          blocks: { type: "array", items: { type: "object" } }
+        },
+        required: ["label", "blocks"]
+      }
+    }
+  },
+  required: ["version", "project", "status", "title", "bluf", "cards"]
+};
+
 function runCrafterModel(promptText, opts = {}) {
   const cfg = loadConfig();
   const effort = opts.effort || cfg.crafter?.effort || "medium";
@@ -677,7 +706,8 @@ function runCrafterModel(promptText, opts = {}) {
         "--model", model,
         "--effort", effort,
         "--tools", "",
-        "--output-format", "json"
+        "--output-format", "json",
+        "--json-schema", JSON.stringify(CRAFT_OUTPUT_SCHEMA)
       ];
       if (hasClaudeAgent) {
         args.push("--agent", "herdr-artifact-crafter");
@@ -693,6 +723,9 @@ function runCrafterModel(promptText, opts = {}) {
         stdio: ["pipe", "pipe", "pipe"]
       });
       const env = JSON.parse(raw);
+      if (env.structured_output && typeof env.structured_output === "object") {
+        return { engine: `claude:${model}:${effort}`, parsed: env.structured_output };
+      }
       const text = typeof env.result === "string" ? env.result : raw;
       return { engine: `claude:${model}:${effort}`, parsed: extractJsonObject(text) };
     } catch (err) {
@@ -767,8 +800,8 @@ function cmdCraft(posArg, flags) {
     handoff.trim(),
     `</raw_handoff>`,
     `<instruction>`,
-    `Bu ham handoff'tan 42 komponentli (veya özel sahne gerekiyorsa custom_html'li) canlı, kanka-anlat samimiyetinde, sıfır AI kokulu Herdr Story Deck JSON'u üret.`,
-    `Önce taslağı zihninde kur, sonra 2. aşama AI koku testinden geçir (Slayt 1'de kod/dosya adı, piksel veya robot kalıbı kalmasın). Sadece ham JSON döndür.`,
+    `Bu ham handoff'tan Herdr Story Deck JSON'unu üret: 42 hazır bloktan, özel bir sahne gerekiyorsa custom_html ile.`,
+    `Yanıtın yalnızca JSON nesnesi olsun.`,
     `</instruction>`,
     `</artifact_handoff>`
   ].filter(Boolean).join("\n");
@@ -789,7 +822,7 @@ function cmdCraft(posArg, flags) {
       `<previous_json>`,
       JSON.stringify(result.parsed, null, 2),
       `</previous_json>`,
-      `<instruction>Yukarıdaki tüm hata ve Slayt 1 AI-koku/jargon uyarılarını temizleyip düzeltilmiş ham JSON'u döndür. Sadece ham JSON.</instruction>`,
+      `<instruction>Yukarıdaki hata ve uyarıları gider, gerisini olduğu gibi bırak ve düzeltilmiş JSON nesnesini döndür.</instruction>`,
       `</repair_request>`
     ].join("\n");
     try {
